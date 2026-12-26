@@ -40,6 +40,7 @@ public static partial class Actions
 
     internal static void Register()
     {
+        CountCaravanArrivals();
         RegisterModules();
         RegisterCasePack();
     }
@@ -99,6 +100,7 @@ public static partial class Actions
             ["selected"] = Selected(),
             ["windows"] = OpenWindows(),
             ["letters"] = GameReady ? Letters() : null,
+            ["caravans"] = CaravanOrders(),
         };
         foreach (var add in SnapshotFields) add(snapshot);
         Emit("snapshot", snapshot);

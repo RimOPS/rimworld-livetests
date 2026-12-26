@@ -384,6 +384,23 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
         peer.RequestAsync("right click", "right_clicked", new JsonObject { ["at"] = at, ["open_only"] = true }, ct);
 
     /// <summary>
+    /// Orders a named caravan to a named world object, as one game's player does with a right click: with
+    /// <paramref name="pick"/>, by the option of the object's menu labelled with the translation of that key, such as
+    /// AttackSettlement; <paramref name="text"/> tells apart options of the same key. Without it, to the object's tile.
+    /// </summary>
+    protected Task<JsonObject> SendCaravan(Peer peer, string caravan, string to, string? pick = null, string? text = null) =>
+        peer.RequestAsync("send caravan", "caravan_sent",
+            new JsonObject { ["caravan"] = caravan, ["to"] = to, ["pick"] = pick, ["text"] = text }, ct);
+
+    /// <summary>
+    /// Orders a named caravan to a tile, by its ID, as one game's player does with a right click; without one, to the free
+    /// tile next to it with the lowest ID that it can reach.
+    /// </summary>
+    protected Task<JsonObject> SendCaravanToTile(Peer peer, string caravan, int? tile = null) =>
+        peer.RequestAsync("send caravan", "caravan_sent",
+            new JsonObject { ["caravan"] = caravan, ["tile"] = tile, ["neighbour"] = tile == null }, ct);
+
+    /// <summary>
     /// Fires an incident, by its def's name, on a named caravan (<paramref name="worldObject"/>) or map, by default the
     /// home map, for the player of this game. With <paramref name="check"/> it only happens when the game says that it may
     /// happen now. The answer holds "allowed", null without a check, and "fired".
