@@ -49,6 +49,8 @@ public static partial class Actions
         SetSpeed = SendSpeed;
         SaveLoadRefusal = () => "A Multiplayer game reloads through a join point: use \"save reload\" (the module's), not \"save load\"";
         SnapshotFields.Add(MultiplayerSnapshot);
+        ReadOnlyActions["colonies"] = Colonies;
+        ReadOnlyActions["game report"] = GameReport;
         new Harmony("rwmt.live-tests.commands").Patch(
             AccessTools.Method(typeof(ClientPlayingState), nameof(ClientPlayingState.HandleCommand)),
             prefix: new HarmonyMethod(typeof(Actions), nameof(CountCommand)));
@@ -74,7 +76,8 @@ public static partial class Actions
     {
         snapshot["process_stamp"] = ProcessStamp;
         // A joining game is playing a moment before its world and maps have their clocks; until then it is loading.
-        var playing = MP.Client?.State == ConnectionStateEnum.ClientPlaying && MP.game != null && Current.Game != null
+        var ready = GameReady;
+        var playing = ready && MP.Client?.State == ConnectionStateEnum.ClientPlaying && MP.game != null
             && MP.AsyncWorldTime != null && Find.Maps.All(m => m.AsyncTime() != null);
         snapshot["connected"] = playing;
         // Only the host runs a server; a client that joins before it accepts connections is turned away.
@@ -109,7 +112,7 @@ public static partial class Actions
             : commandTypes.OrderBy(p => p.Key).ToDictionary(p => p.Key, p => p.Value);
         // Only a joined game's tick is compared; a client still loading reports none.
         if (!playing) snapshot["game_tick"] = -1;
-        snapshot["maps"] = !playing || MP.game == null || Current.Game == null ? null : Find.Maps.OrderBy(m => m.uniqueID)
+        snapshot["maps"] = !playing ? null : Find.Maps.OrderBy(m => m.uniqueID)
             .Select(m => new { id = m.uniqueID, ticks = m.AsyncTime().mapTicks,
                 speed = m.AsyncTime().DesiredTimeSpeed.ToString(), paused = m.AsyncTime().Paused,
                 viewers = m.AsyncTime().CurrentPlayerCount,
@@ -118,10 +121,10 @@ public static partial class Actions
         // What each colonist bar group's Dialogs button offers this player; empty for a spectator, who has no bar.
         snapshot["dialogs_button"] = playing ? DialogsButtonSnapshot() : null;
         // Forced pauses (a dialog, a joining player) count: the clock is stopped either way.
-        snapshot["world_paused"] = !playing || MP.game == null ? (bool?)null
+        snapshot["world_paused"] = !playing ? (bool?)null
             : MP.AsyncWorldTime.ActualRateMultiplier(MP.AsyncWorldTime.DesiredTimeSpeed) == 0f;
-        snapshot["rejoin_reconstructed"] = gameBeforeRejoin != null && Current.Game != null && !ReferenceEquals(gameBeforeRejoin, Current.Game);
-        snapshot["reload_reconstructed"] = gameBeforeReload != null && Current.Game != null && !ReferenceEquals(gameBeforeReload, Current.Game);
+        snapshot["rejoin_reconstructed"] = ready && gameBeforeRejoin != null && !ReferenceEquals(gameBeforeRejoin, Current.Game);
+        snapshot["reload_reconstructed"] = ready && gameBeforeReload != null && !ReferenceEquals(gameBeforeReload, Current.Game);
         snapshot["snapshot_tick"] = MP.session?.dataSnapshot?.CachedAtTime ?? -1;
     }
 
