@@ -85,6 +85,8 @@ public static partial class Actions
             ["view"] = ViewKind(),
             ["dlc"] = ActiveDlc(),
             ["selected"] = Selected(),
+            ["windows"] = OpenWindows(),
+            ["letters"] = GameReady ? Letters() : null,
         };
         foreach (var add in SnapshotFields) add(snapshot);
         Emit("snapshot", snapshot);
