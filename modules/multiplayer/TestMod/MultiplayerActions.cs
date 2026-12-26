@@ -55,6 +55,7 @@ public static partial class Actions
             AccessTools.Method(typeof(ClientPlayingState), nameof(ClientPlayingState.HandleCommand)),
             prefix: new HarmonyMethod(typeof(Actions), nameof(CountCommand)));
         IgnoreHarnessConfigs();
+        RegisterRequestIds();
         RegisterDesyncs();
         RegisterTimeSpeeds();
     }
