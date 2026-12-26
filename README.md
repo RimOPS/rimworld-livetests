@@ -250,7 +250,9 @@ not offered, with the options there are. Some options ask first, such as an atta
 The snapshot's `caravans` report each named caravan's tile, whether it is `moving`, its `destination` and
 `arrival_action`, and count its `arrivals`, with where and with which action the last one was. The count stays when the
 caravan is gone, as after an attack, and survives a join point. With the multiplayer module, `WaitCaravanSentAsync` waits
-until both games have the order, and `RunUntilArrivedAsync` runs them until the caravan has arrived in both:
+until both games have the order, and `RunUntilArrivedAsync` runs them until the caravan has arrived in both. Give a caravan
+that still travels a new order only once both games are paused: the order notes the `arrivals` of the game that asks, and an
+arrival that game has yet to run would count for the new order:
 
 ```csharp
 await client.RequestAsync("name world object", "world_object_named",

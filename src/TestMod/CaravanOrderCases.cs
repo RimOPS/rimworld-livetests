@@ -129,7 +129,7 @@ public static partial class Actions
     // Each named caravan's order and arrivals, also once it is gone. Null outside a game.
     private static Dictionary<string, object> CaravanOrders()
     {
-        if (Current.ProgramState != ProgramState.Playing || Find.World == null || Named == null) return null;
+        if (!GameReady || Named == null) return null;
         var orders = new Dictionary<string, object>();
         foreach (var (name, id) in Named.worldObjects.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => (p.Key, p.Value)))
         {
