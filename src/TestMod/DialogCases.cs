@@ -95,12 +95,11 @@ public static partial class Actions
     private static string[] OpenWindows() =>
         Find.WindowStack?.Windows.Where(w => w is not ImmediateWindow).Select(w => w.GetType().FullName).ToArray();
 
-    // This peer's letters, the oldest first, each with what a click on it jumps to. Null outside a game.
-    private static object[] Letters() => Current.ProgramState != ProgramState.Playing ? null
-        : Find.LetterStack.LettersListForReading.Select(l => (object)new
-        {
-            def = l.def.defName, label = Plain(l.Label), target = l.lookTargets == null ? null : JumpTarget(l.lookTargets.PrimaryTarget),
-        }).ToArray();
+    // This peer's letters, the oldest first, each with what a click on it jumps to. It needs a game to read (GameReady).
+    private static object[] Letters() => Find.LetterStack.LettersListForReading.Select(l => (object)new
+    {
+        def = l.def.defName, label = Plain(l.Label), target = l.lookTargets == null ? null : JumpTarget(l.lookTargets.PrimaryTarget),
+    }).ToArray();
 
     // A named thing or world object by its name, any other by def and ID, and a place by its cell and map or its tile.
     private static string JumpTarget(GlobalTargetInfo target) => !target.IsValid ? null
