@@ -167,7 +167,7 @@ internal abstract partial class MultiplayerSuite
             if (name == "game (Playing)" || moment["snapshot"] is not JsonObject s) continue;
             foreach (var field in new[] { "game_tick", "current_map" })
                 if ((int?)s[field] != -1) problems.Add($"{name}: {field} is {s[field]?.ToJsonString() ?? "null"}, not -1");
-            foreach (var field in new[] { "view", "selected", "world", "maps", "world_paused" })
+            foreach (var field in new[] { "view", "selected", "letters", "world", "maps", "dialogs_button", "world_paused" })
                 if (s[field] != null) problems.Add($"{name}: {field} is {s[field]!.ToJsonString()}, not null");
             if ((bool?)s["connected"] != false) problems.Add($"{name}: connected is not false");
         }
