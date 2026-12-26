@@ -56,6 +56,10 @@ public sealed class StartingGame : GameComponent
         difficulty.allowViolentQuests = false;
         difficulty.peacefulTemples = true;
     }
+
+    /// <summary>Whether a difficulty is as <see cref="KeepThreatsOff"/> leaves it.</summary>
+    internal static bool ThreatsAreOff(Difficulty difficulty) =>
+        !difficulty.allowCaveHives && !difficulty.allowViolentQuests && difficulty.peacefulTemples;
 }
 
 /// <summary>
@@ -103,7 +107,7 @@ internal static class StartingGameSetup
             prefix: new HarmonyMethod(typeof(StartingGameSetup), nameof(WildSpawnerTick)));
         harmony.Patch(AccessTools.Method(typeof(WildAnimalSpawner), nameof(WildAnimalSpawner.WildAnimalSpawnerTick)),
             prefix: new HarmonyMethod(typeof(StartingGameSetup), nameof(WildSpawnerTick)));
-        Actions.SnapshotFields.Add(snapshot => snapshot["world"] = World());
+        Actions.SnapshotFields.Add(snapshot => snapshot["world"] = Actions.GameReady ? World() : null);
     }
 
     // The seed string, the starting tile and the colonists come from Rand here, and the map from the seed string and the

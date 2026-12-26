@@ -206,9 +206,10 @@ internal sealed class Run(Options options, string workDir, Journal journal)
         var dlc = options.SelectDlc(game.Dlc)
             .OrderBy(d => Array.IndexOf(DlcOrder, d.PackageId.Split('.').Last()) is var i && i < 0 ? 99 : i).ToList();
         var definitions = options.SelectSuites(Suites.All);
-        status.Describe(manifest.Name);
+        status.Describe(manifest.Name, options.Headless);
         foreach (var definition in definitions) status.AddSuite(definition.Name, definition.Description);
         var dlcText = dlc.Count == 0 ? "no DLC" : "DLC " + string.Join(", ", dlc.Select(d => d.FolderName));
+        if (options.Headless) dlcText += ", headless";
         Console.WriteLine(definitions.Count == 1
             ? $"{manifest.Name} live tests, suite {definitions[0].Name}: RimWorld {game.Version}, {dlcText}"
             : $"{manifest.Name} live tests, {definitions.Count} suites ({string.Join(", ", definitions.Select(d => d.Name))}): "
@@ -369,7 +370,7 @@ internal sealed class Run(Options options, string workDir, Journal journal)
 
         Directory.CreateDirectory(suiteDir);
         var evidence = new JsonArray();
-        var peers = suiteDefinition.Peers.Select(spec => new Peer(spec.Role, suiteDir, journal, evidence)).ToList();
+        var peers = suiteDefinition.Peers.Select(spec => new Peer(spec.Role, suiteDir, journal, evidence) { Headless = options.Headless }).ToList();
         foreach (var peer in peers) status.SetGame(peer.Role, "not started");
         // The .NET builds of 1.7 also write the player's own Player.log, whatever -logFile says.
         for (var i = 0; i < game.PlayerLogs.Count; i++)
@@ -428,17 +429,20 @@ internal sealed class Run(Options options, string workDir, Journal journal)
                     ["long_events"] = "run without waiting for the loading window",
                 },
             };
+            DescribeMode(report.Environment, options.Headless);
+            foreach (var (key, value) in suiteDefinition.Environment) report.Environment[key] = value;
             status.SetEnvironment(report.Environment);
 
             status.SetPhase("games");
-            Console.WriteLine($"Starting {peers.Count} RimWorld {game.Version} game{(peers.Count == 1 ? "" : "s")} (muted, about 1-3 minutes)...");
-            for (var i = 0; i < peers.Count; i++)
+            var first = Enumerable.Range(0, peers.Count).Where(i => !suiteDefinition.Peers[i].StartedLater).ToList();
+            Console.WriteLine($"Starting {first.Count} RimWorld {game.Version} game{(first.Count == 1 ? "" : "s")} (muted, about 1-3 minutes)...");
+            foreach (var i in Enumerable.Range(0, peers.Count).Except(first))
+                peers[i].Prepare(game, suiteDir, suiteDefinition.Peers[i].Username);
+            foreach (var i in first)
                 peers[i].Launch(game, suiteDir, suiteDefinition.Peers[i].Username, suiteDefinition.GameArguments(suiteDefinition.Peers[i]));
-            for (var i = 0; i < peers.Count; i++)
+            foreach (var i in first)
                 await peers[i].WaitReadyAsync(playing: suiteDefinition.Peers[i].StartInGame, TimeSpan.FromMinutes(6), ct);
-            foreach (var peer in peers)
-                if (!peer.LogContains("[LIVE] registered"))
-                    throw new SetupException($"The test mod did not load in the {peer.Role} game. See {peer.LogPath}");
+            foreach (var i in first) peers[i].RequireTestMod();
             // A game plays before its first map is done: the first case waits for the starting map's report and the end of
             // the loading after it. The test mod reports the map only for a -quicktest start, as every game that starts
             // in a colony is today.
@@ -473,13 +477,15 @@ internal sealed class Run(Options options, string workDir, Journal journal)
         {
             status.SetPhase("teardown");
             if (options.KeepOpen && !ct.IsCancellationRequested)
-                Console.WriteLine($"Games left running. Close them and run `{Program.Name} cleanup` when done.");
+                Console.WriteLine(options.Headless
+                    ? $"Games left running without windows. Run `{Program.Name} cleanup` to stop them."
+                    : $"Games left running. Close them and run `{Program.Name} cleanup` when done.");
             else
             {
                 Console.WriteLine("Stopping the games and putting your Mods folder back...");
-                var grace = TimeSpan.FromSeconds(ct.IsCancellationRequested ? 2 : 10);
-                foreach (var peer in peers) peer.Stop(grace);
-                journal.Replay();
+                // A game that joined later stops first, before it can log that the host left; the others in order, as ever.
+                var order = Enumerable.Range(0, peers.Count).OrderByDescending(i => suiteDefinition.Peers[i].StartedLater);
+                StopGames([.. order.Select(i => peers[i])], journal, TimeSpan.FromSeconds(ct.IsCancellationRequested ? 2 : 10));
                 stager.RemoveEmptyParkDir();
             }
             foreach (var peer in peers) peer.Dispose();
@@ -489,6 +495,23 @@ internal sealed class Run(Options options, string workDir, Journal journal)
         Console.WriteLine("Checking the game logs for errors...");
         report.CollectLogErrors(peers, KnownIssue.LoadEmbedded(), suiteDefinition.ErrorMarkers);
         return new SuiteRun(report, report.Write(peers), peers);
+    }
+
+    /// <summary>Says in a report's environment that the run was headless; a run with windows has no such entry.</summary>
+    internal static void DescribeMode(JsonObject environment, bool headless)
+    {
+        if (headless) environment["headless"] = "yes (--headless): the games had no windows and drew no interface";
+    }
+
+    /// <summary>
+    /// Stops a suite's games for good, undoes what the journal holds, and deletes the games' texture caches. A game that
+    /// restarts during the suite goes through <see cref="Peer.Stop"/> alone and finds its cache again.
+    /// </summary>
+    internal static void StopGames(IReadOnlyList<Peer> peers, Journal journal, TimeSpan grace)
+    {
+        foreach (var peer in peers) peer.Stop(grace);
+        journal.Replay();
+        foreach (var peer in peers) TextureCache.Delete(peer.Profile, Console.Out);
     }
 
     /// <summary>The settings a game starts with: its suite's, then the files of --client-config for the client.</summary>

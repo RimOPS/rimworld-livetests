@@ -13,6 +13,13 @@ internal sealed class CaseResult(string id, string name)
     public double Seconds { get; set; }
     public JsonNode? Evidence { get; set; }
 
+    /// <summary>
+    /// The case needs a game that draws its interface, such as one that changes a field while a window draws or that
+    /// depends on what the camera shows. In a headless run it is BLOCKED without being run, and the suite goes on. A
+    /// later case that uses what this one sets up needs the mark too.
+    /// </summary>
+    public bool NeedsWindow { get; init; }
+
     /// <summary>The log errors the case declared it expects (<see cref="SuiteBase.ExpectError"/>).</summary>
     public List<Regex> ExpectedErrors { get; } = [];
 
@@ -54,6 +61,12 @@ internal sealed record PeerSpec(string Role, string Username, bool StartInGame)
     /// game has its own Config folder, so settings given to one game only are that game's.
     /// </summary>
     public IReadOnlyDictionary<string, string> Configs { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>
+    /// A game the runner does not start with the others: a case starts it with <see cref="Peer.LaunchLater"/>. It has its
+    /// own profile, port and log like them, and is stopped with them.
+    /// </summary>
+    public bool StartedLater { get; init; }
 }
 
 /// <summary>
@@ -132,6 +145,9 @@ internal sealed record SuiteDefinition(string Name, string Description, ModRequi
     /// <summary>How the game that starts in a colony builds it: by default from the suite's name, with no threats.</summary>
     public StartingGame StartingGame { get; init; } = StartingGame.For(Name);
 
+    /// <summary>Entries for the report's environment table, over the runner's own of the same name.</summary>
+    public IReadOnlyDictionary<string, string> Environment { get; init; } = new Dictionary<string, string>();
+
     /// <summary>The arguments a game of this suite starts with after its own.</summary>
     public string[] GameArguments(PeerSpec peer) =>
         peer.StartInGame ? ["-quicktest", .. StartingGame.Arguments()] : [];
@@ -146,6 +162,9 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
     protected readonly CancellationToken ct = ct;
 
     protected IReadOnlyList<Peer> Peers { get; } = peers;
+
+    /// <summary>The games whose logs belong to the cases: every game, also one that a case starts later.</summary>
+    protected virtual IReadOnlyList<Peer> LoggingPeers => Peers;
 
     public abstract List<CaseResult> Cases { get; }
 
@@ -185,12 +204,12 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
         else Console.WriteLine($"{number} {id} {result.Name} ...");
         void End(string outcome) => Console.WriteLine(ConsoleText.Live ? outcome : $"{number} {id} {outcome}");
         RunStatus.Current.CaseStarted(result);
-        var starts = Peers.ToDictionary(p => p.Role, p => LineCount(p.LogPath));
+        var starts = LoggingPeers.ToDictionary(p => p.Role, p => LineCount(p.LogPath));
         // The case's lines end here: what a game logs between cases, or after the last, belongs to none.
         void EndLines()
         {
             running = null;
-            foreach (var peer in Peers) result.LogLines[peer.Role] = (starts[peer.Role], LineCount(peer.LogPath));
+            foreach (var peer in LoggingPeers) result.LogLines[peer.Role] = (starts[peer.Role], LineCount(peer.LogPath));
         }
         running = result;
         if (await Blocked(result, needs))
@@ -239,7 +258,7 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
         var deadline = DateTime.UtcNow + ExpectedErrorWait;
         while (true)
         {
-            var logged = Peers.SelectMany(p => Acceptance.NumberedErrors(ReadLog(p.LogPath), ErrorMarkers)
+            var logged = LoggingPeers.SelectMany(p => Acceptance.NumberedErrors(ReadLog(p.LogPath), ErrorMarkers)
                 .Where(e => e.Index >= starts[p.Role]).Select(e => e.Key)).ToList();
             var missing = result.ExpectedErrors.Where(p => !logged.Any(p.IsMatch)).ToList();
             if (missing.Count == 0) return;
@@ -261,9 +280,18 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
     // The lines a log has so far: its line breaks, as the report splits it.
     private static int LineCount(string path) => ReadLog(path).Count(c => c == '\n');
 
-    /// <summary>Marks the case BLOCKED, without running it, when a DLC it needs is not active in every game.</summary>
+    /// <summary>
+    /// Marks the case BLOCKED, without running it, when it needs a drawn window (<see cref="CaseResult.NeedsWindow"/>) in
+    /// a headless run, or when a DLC it needs is not active in every game.
+    /// </summary>
     protected async Task<bool> Blocked(CaseResult result, Dlc[] needs)
     {
+        if (result.NeedsWindow && Peers.Any(p => p.Headless))
+        {
+            result.Status = "BLOCKED";
+            result.Detail = "needs a drawn window, and the games of a headless run have none. Run it without --headless";
+            return true;
+        }
         if (needs.Length == 0) return false;
         IEnumerable<Dlc>? active = null;
         foreach (var peer in Peers)
@@ -299,6 +327,9 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
         var loaded = await peer.RequestAsync("save load", "loaded",
             new JsonObject { ["state"] = state?.DeepClone() ?? new JsonObject() }, ct, timeoutSeconds);
         await peer.WaitReadyAsync(playing: true, TimeSpan.FromSeconds(timeoutSeconds), ct);
+        // The game counts as playing a moment before the load is over, and has no state to report until then.
+        await Until(async () => (int?)(await peer.SnapshotAsync(ct))["game_tick"] != -1, timeoutSeconds,
+            $"The {peer.Role} game loaded its save, but has no state to report");
         Acceptance.AssertLoadedUnchanged(loaded);
         return loaded;
     }
@@ -353,6 +384,29 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
         peer.RequestAsync("right click", "right_clicked", new JsonObject { ["at"] = at, ["open_only"] = true }, ct);
 
     /// <summary>
+    /// Fires an incident, by its def's name, on a named caravan (<paramref name="worldObject"/>) or map, by default the
+    /// home map, for the player of this game. With <paramref name="check"/> it only happens when the game says that it may
+    /// happen now. The answer holds "allowed", null without a check, and "fired".
+    /// </summary>
+    protected Task<JsonObject> FireIncident(Peer peer, string incident, string? worldObject = null, string? map = null,
+        double? points = null, bool check = false) =>
+        peer.RequestAsync("incident", "incident", new JsonObject
+        {
+            ["incident"] = incident, ["world_object"] = worldObject, ["map"] = map, ["points"] = points, ["check"] = check,
+        }, ct, timeoutSeconds: 60);
+
+    /// <summary>One game's open dialogs, the topmost first, each with its text and its options with their keys.</summary>
+    protected async Task<JsonArray> OpenDialogs(Peer peer) =>
+        (JsonArray)(await peer.RequestAsync("dialog", "dialogs", new JsonObject(), ct))["dialogs"]!.DeepClone();
+
+    /// <summary>
+    /// Chooses the option of one game's topmost dialog labelled with the translation of a key, as a click does;
+    /// <paramref name="text"/> tells apart options of the same key.
+    /// </summary>
+    protected Task<JsonObject> PickInDialog(Peer peer, string pick, string? text = null) =>
+        peer.RequestAsync("dialog", "dialog_picked", new JsonObject { ["pick"] = pick, ["text"] = text }, ct);
+
+    /// <summary>
     /// Opens an inspect tab for a named thing on one game, as a player does, and inside its draw changes a field,
     /// presses a button or calls a method: <paramref name="change"/> holds "field", "on" and "value", "button", or
     /// "invoke" and "args". <paramref name="draw"/> names the method compat or Multiplayer watches, when that is not the
@@ -397,6 +451,10 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
     /// <summary>An action that waits for the game to draw something: BLOCKED when the game draws nothing.</summary>
     private async Task<JsonObject> WaitDrawn(Peer peer, string action, string phase, JsonObject request)
     {
+        // Never drawn, so not worth the wait. A case marked with NeedsWindow does not get here.
+        if (peer.Headless)
+            throw new CaseBlocked($"'{action}' waits for the {peer.Role} game to draw, and a headless game draws nothing. "
+                + "Run it without --headless");
         try
         {
             return await peer.RequestAsync(action, phase, request, ct);
