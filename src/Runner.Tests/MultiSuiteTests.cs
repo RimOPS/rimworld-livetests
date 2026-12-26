@@ -118,7 +118,7 @@ public class MultiSuiteTests
         Assert.That(md, Does.StartWith("# My Mod live tests: FAIL"));
         Assert.That(md, Does.Contain("| beta | FAIL | 1 failed, 1 not run | 1m 30s |"));
         Assert.That(md, Does.Contain("| gamma | SETUP ERROR | Missing mods: HugsLib |"));
-        Assert.That(md, Does.Contain("## alpha: PASS").And.Contain("## gamma: SETUP ERROR"));
+        Assert.That(md, Does.Contain("## alpha: PASS (2 passed)").And.Contain("## gamma: SETUP ERROR"));
         var json = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "report.json")))!;
         Assert.That((string)json["status"]!, Is.EqualTo("FAIL"));
         Assert.That((string)json["suites"]![1]!["report"]!["cases"]![0]!["status"]!, Is.EqualTo("FAIL"));

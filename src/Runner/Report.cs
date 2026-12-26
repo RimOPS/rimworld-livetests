@@ -64,7 +64,10 @@ internal sealed class Report
     private CaseResult? CaseAt(string peer, int index) =>
         Cases.FirstOrDefault(c => c.LogLines.TryGetValue(peer, out var lines) && lines.Start <= index && index < lines.End);
 
-    public string Markdown() => $"# {Name} live tests: {Status}\n\n" + Body();
+    /// <summary>The status with the count of cases for each result: a PASS can hide that most cases were BLOCKED.</summary>
+    public string StatusWithCounts => Summary() is { Length: > 0 } counts ? $"{Status} ({counts})" : Status;
+
+    public string Markdown() => $"# {Name} live tests: {StatusWithCounts}\n\n" + Body();
 
     /// <summary>The report without its title: the cases, why the batch stopped, log errors and the environment.</summary>
     public string Body()
