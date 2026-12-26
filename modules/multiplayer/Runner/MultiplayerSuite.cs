@@ -158,9 +158,10 @@ internal abstract partial class MultiplayerSuite(Peer hostPeer, Peer clientPeer,
 
     /// <summary>
     /// Brings the client back into the host's game after a failed case, whatever state it was left in: desynced, apart
-    /// from the host without a desync, or still in sync. It is a warm join, so the next case starts from a fresh join
-    /// point at the current tick, with a new client game and the host's game reloaded from it. A rejoin would instead
-    /// replay every command since the last join point, which can desync again.
+    /// from the host without a desync, still in sync, or already disconnected, such as after a timeout. It is a warm
+    /// join, so the next case starts from a fresh join point at the current tick, with a new client game and the host's
+    /// game reloaded from it. A rejoin would instead replay every command since the last join point, which can desync
+    /// again.
     /// </summary>
     protected async Task<JsonNode> ResyncClientAsync()
     {
@@ -174,7 +175,9 @@ internal abstract partial class MultiplayerSuite(Peer hostPeer, Peer clientPeer,
     private async Task<JsonNode> WarmJoinFromAsync(JsonObject[] before, IReadOnlyDictionary<string, string>? clientConfigs = null,
         ConfigSync answer = ConfigSync.Off)
     {
-        await client.EventAsync("disconnect", "disconnected", ct);
+        // A client that Multiplayer already disconnected has no session to leave, and the action refuses it. Without a
+        // session "players" is null; "connected" is also false while a client in a session loads.
+        if (before[1]["players"] != null) await client.EventAsync("disconnect", "disconnected", ct);
         await Until(async () => ((await host.SnapshotAsync(ct))["players"] as JsonArray)?.Count == 1, 60,
             "The host still lists the client after it disconnected");
         await host.EventAsync("arm reload", "reload_armed", ct);
