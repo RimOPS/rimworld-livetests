@@ -176,4 +176,12 @@ public class HeadlessTests
         Assert.That(report.Markdown(), Does.Contain("| headless | yes (--headless)"));
         Assert.That((string)report.Json()["environment"]!["headless"]!, Does.StartWith("yes"));
     }
+
+    [Test]
+    public void TheReportsTitleCountsTheBlockedCases()
+    {
+        List<CaseResult> cases = [new("A01", "a") { Status = "PASS" }, new("A02", "b") { Status = "BLOCKED" }, new("A03", "c") { Status = "BLOCKED" }];
+        var report = new Report { Name = "My Mod", RunDir = run, Cases = cases, Environment = [], Evidence = [] };
+        Assert.That(report.Markdown(), Does.StartWith("# My Mod live tests: PASS (1 passed, 2 blocked)\n"));
+    }
 }

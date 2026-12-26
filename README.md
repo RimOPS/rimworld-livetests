@@ -617,8 +617,9 @@ public override List<CaseResult> Cases { get; } =
 ```
 
 A headless run reports it BLOCKED with that reason, without running it, and goes on with the next case, so the run can
-still pass. A later case that uses what it sets up needs the mark too. An unmarked case that waits for a game to draw is
-BLOCKED at that point and stops the suite, as for a covered window.
+still pass. Look at the number of BLOCKED cases before you rely on it. A later case that uses what it sets up needs the
+mark too. An unmarked case that waits for a game to draw is BLOCKED at that point and stops the suite, as for a covered
+window.
 
 ## Developing
 
