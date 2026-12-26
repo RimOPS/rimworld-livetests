@@ -68,7 +68,8 @@ public static partial class Actions
         else
         {
             var options = target.GetFloatMenuOptions(caravan).Where(o => !o.Label.EndsWith(DevOptionSuffix)).ToList();
-            var option = PickOption(request, options, $"for {name} at {to}");
+            var option = options[PickOption(request, options.Select(o => o.Label).ToArray(), $"for {name} at {to}")];
+            Require(!option.Disabled, $"\"{option.Label}\" is disabled");
             option.Chosen(colonistOrdering: true, null);
             picked = option.Label;
         }

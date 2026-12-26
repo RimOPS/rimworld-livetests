@@ -50,7 +50,7 @@ public static partial class Actions
         var path = Environment.GetEnvironmentVariable("LIVETEST_REQUEST");
         Require(!string.IsNullOrEmpty(path) && File.Exists(path), "No request file; these actions are driven by the runner");
         using var doc = JsonDocument.Parse(File.ReadAllText(path));
-        return doc.RootElement.Clone();
+        return doc.RootElement.GetProperty("request").Clone();
     }
 
     private static bool Flag(JsonElement request, string name) =>

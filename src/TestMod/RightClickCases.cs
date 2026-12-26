@@ -54,7 +54,8 @@ public static partial class Actions
                 return;
             }
             Require(Str(request, "pick") != null, "Say which option to \"pick\", or open the menu with \"open_only\"");
-            var option = PickOption(request, options, $"at {at}");
+            var option = options[PickOption(request, labels, $"at {at}")];
+            Require(!option.Disabled, $"\"{option.Label}\" is disabled");
             option.Chosen(colonistOrdering: true, menu);
             Emit("right_clicked", new { at, options = labels, keys = (string[])null, picked = option.Label });
         }
@@ -65,18 +66,8 @@ public static partial class Actions
     }
 
     // The option a request picks: "pick" is its label's key, "text" tells apart options of the same key.
-    private static FloatMenuOption PickOption(JsonElement request, IReadOnlyCollection<FloatMenuOption> options, string where)
-    {
-        var key = Str(request, "pick");
-        var text = Str(request, "text");
-        var matching = options.Where(o => LabelMatches(key, o.Label) && (text == null || o.Label.Contains(text))).ToList();
-        Require(matching.Count > 0, $"No option with key {key}{(text == null ? "" : $" containing \"{text}\"")} {where}; the options are: "
-            + string.Join(", ", options.Select(o => $"\"{o.Label}\" ({OptionKey(o.Label) ?? "no key"})").DefaultIfEmpty("none")));
-        Require(matching.Count == 1, $"Several options with key {key} {where}; tell them apart with \"text\": "
-            + string.Join(", ", matching.Select(o => $"\"{o.Label}\"")));
-        Require(!matching[0].Disabled, $"\"{matching[0].Label}\" is disabled");
-        return matching[0];
-    }
+    private static int PickOption(JsonElement request, IReadOnlyList<string> labels, string where) =>
+        LabelledOptions.Pick(labels, Str(request, "pick"), Str(request, "text"), where, LabelMatches, OptionKeys);
 
     private static readonly Dictionary<string, Regex> LabelPatterns = new();
 
@@ -98,13 +89,17 @@ public static partial class Actions
         return pattern.IsMatch(label);
     }
 
-    // The key of the translation a label was made from: of those it matches, the one with the most text of its own.
-    private static string OptionKey(string label) => LanguageDatabase.activeLanguage.keyedReplacements
+    // The key of the translation a label was made from, or the first of several that fit it equally well.
+    private static string OptionKey(string label) => OptionKeys(label).FirstOrDefault();
+
+    // The keys of the translations a label can be made from: of those it matches, the ones with the most text of their
+    // own. Several keys can have the same text, such as "Attack", and the label doesn't tell which of them it was.
+    private static string[] OptionKeys(string label) => LanguageDatabase.activeLanguage.keyedReplacements
         .Where(p => !p.Value.isPlaceholder && p.Value.value is { Length: > 0 } value
             && (value.StartsWith("{") || StartsWithAnyCase(label, value.Split('{')[0])))
         .Select(p => (p.Key, Text: Regex.Replace(p.Value.value, @"\{[^}]*\}", "").Length))
         .Where(p => p.Text > 0 && LabelMatches(p.Key, label))
-        .OrderByDescending(p => p.Text).Select(p => p.Key).FirstOrDefault();
+        .GroupBy(p => p.Text, p => p.Key).OrderByDescending(g => g.Key).FirstOrDefault()?.ToArray() ?? [];
 
     // Whether a label starts with a text, its first letter in either case.
     private static bool StartsWithAnyCase(string label, string text) => text.Length == 0

@@ -13,6 +13,13 @@ internal sealed class CaseResult(string id, string name)
     public double Seconds { get; set; }
     public JsonNode? Evidence { get; set; }
 
+    /// <summary>
+    /// The case needs a game that draws its interface, such as one that changes a field while a window draws or that
+    /// depends on what the camera shows. In a headless run it is BLOCKED without being run, and the suite goes on. A
+    /// later case that uses what this one sets up needs the mark too.
+    /// </summary>
+    public bool NeedsWindow { get; init; }
+
     /// <summary>The log errors the case declared it expects (<see cref="SuiteBase.ExpectError"/>).</summary>
     public List<Regex> ExpectedErrors { get; } = [];
 
@@ -273,9 +280,18 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
     // The lines a log has so far: its line breaks, as the report splits it.
     private static int LineCount(string path) => ReadLog(path).Count(c => c == '\n');
 
-    /// <summary>Marks the case BLOCKED, without running it, when a DLC it needs is not active in every game.</summary>
+    /// <summary>
+    /// Marks the case BLOCKED, without running it, when it needs a drawn window (<see cref="CaseResult.NeedsWindow"/>) in
+    /// a headless run, or when a DLC it needs is not active in every game.
+    /// </summary>
     protected async Task<bool> Blocked(CaseResult result, Dlc[] needs)
     {
+        if (result.NeedsWindow && Peers.Any(p => p.Headless))
+        {
+            result.Status = "BLOCKED";
+            result.Detail = "needs a drawn window, and the games of a headless run have none. Run it without --headless";
+            return true;
+        }
         if (needs.Length == 0) return false;
         IEnumerable<Dlc>? active = null;
         foreach (var peer in Peers)
@@ -385,6 +401,29 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
             new JsonObject { ["caravan"] = caravan, ["tile"] = tile, ["neighbour"] = tile == null }, ct);
 
     /// <summary>
+    /// Fires an incident, by its def's name, on a named caravan (<paramref name="worldObject"/>) or map, by default the
+    /// home map, for the player of this game. With <paramref name="check"/> it only happens when the game says that it may
+    /// happen now. The answer holds "allowed", null without a check, and "fired".
+    /// </summary>
+    protected Task<JsonObject> FireIncident(Peer peer, string incident, string? worldObject = null, string? map = null,
+        double? points = null, bool check = false) =>
+        peer.RequestAsync("incident", "incident", new JsonObject
+        {
+            ["incident"] = incident, ["world_object"] = worldObject, ["map"] = map, ["points"] = points, ["check"] = check,
+        }, ct, timeoutSeconds: 60);
+
+    /// <summary>One game's open dialogs, the topmost first, each with its text and its options with their keys.</summary>
+    protected async Task<JsonArray> OpenDialogs(Peer peer) =>
+        (JsonArray)(await peer.RequestAsync("dialog", "dialogs", new JsonObject(), ct))["dialogs"]!.DeepClone();
+
+    /// <summary>
+    /// Chooses the option of one game's topmost dialog labelled with the translation of a key, as a click does;
+    /// <paramref name="text"/> tells apart options of the same key.
+    /// </summary>
+    protected Task<JsonObject> PickInDialog(Peer peer, string pick, string? text = null) =>
+        peer.RequestAsync("dialog", "dialog_picked", new JsonObject { ["pick"] = pick, ["text"] = text }, ct);
+
+    /// <summary>
     /// Opens an inspect tab for a named thing on one game, as a player does, and inside its draw changes a field,
     /// presses a button or calls a method: <paramref name="change"/> holds "field", "on" and "value", "button", or
     /// "invoke" and "args". <paramref name="draw"/> names the method compat or Multiplayer watches, when that is not the
@@ -429,6 +468,10 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
     /// <summary>An action that waits for the game to draw something: BLOCKED when the game draws nothing.</summary>
     private async Task<JsonObject> WaitDrawn(Peer peer, string action, string phase, JsonObject request)
     {
+        // Never drawn, so not worth the wait. A case marked with NeedsWindow does not get here.
+        if (peer.Headless)
+            throw new CaseBlocked($"'{action}' waits for the {peer.Role} game to draw, and a headless game draws nothing. "
+                + "Run it without --headless");
         try
         {
             return await peer.RequestAsync(action, phase, request, ct);
