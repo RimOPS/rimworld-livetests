@@ -37,12 +37,14 @@ public static partial class Actions
         if (handler is SyncMethod method && IsTestMods(method)) data.WriteString(RequestId ?? "");
     }
 
-    private static void CommandStarts(SyncMethod __instance, ByteReader data)
+    private static void CommandStarts(SyncMethod __instance, ByteReader data, out string __state)
     {
+        __state = RequestId;
         if (IsTestMods(__instance)) RequestId = data.ReadString() is { Length: > 0 } id ? id : null;
     }
 
-    private static void CommandEnds() => RequestId = null;
+    // The ID from before, as a command can run inside another.
+    private static void CommandEnds(string __state) => RequestId = __state;
 
     /// <summary>
     /// For testing the harness only: holds this game back, as a slow connection does. Commands wait in it until one that
