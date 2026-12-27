@@ -147,6 +147,9 @@ internal sealed partial class Peer : IDisposable
 
     internal const string HeadlessArgument = "-headless";
 
+    /// <summary>The .NET setting for garbage collections in the background: 0 turns them off.</summary>
+    internal const string BackgroundGcVariable = "DOTNET_gcConcurrent";
+
     private void Launch(GameInstall game, string runDir, string username, string[] gameArgs,
         IReadOnlyDictionary<string, string> environment, bool append)
     {
@@ -183,6 +186,9 @@ internal sealed partial class Peer : IDisposable
         info.Environment["SteamAppId"] = GameInstall.SteamAppId;
         info.Environment["LIVETEST_REQUEST"] = RequestPath;
         info.Environment["LIVETEST_ROLE"] = Role;
+        // A headless game runs background collections while it loads its mods, and one of them at the wrong moment breaks the
+        // start (IsBrokenStart). A value the tester set stays.
+        if (Headless) info.Environment.TryAdd(BackgroundGcVariable, "0");
         foreach (var (name, value) in environment) info.Environment[name] = value;
         process = new Process { StartInfo = info };
         if (logWriter != null)

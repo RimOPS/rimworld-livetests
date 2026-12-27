@@ -490,7 +490,10 @@ internal sealed class Run(Options options, string workDir, Journal journal)
     /// <summary>Says in a report's environment that the run was headless; a run with windows has no such entry.</summary>
     internal static void DescribeMode(JsonObject environment, bool headless)
     {
-        if (headless) environment["headless"] = "yes (--headless): the games had no windows and drew no interface";
+        if (!headless) return;
+        environment["headless"] = "yes (--headless): the games had no windows and drew no interface";
+        environment["garbage_collection"] = $"{Peer.BackgroundGcVariable}={System.Environment.GetEnvironmentVariable(Peer.BackgroundGcVariable) ?? "0"}"
+            + " (0: none in the background, which can break a headless game's start)";
     }
 
     /// <summary>Names in a report's environment the games that had to be started again; without one it has no such entry.</summary>

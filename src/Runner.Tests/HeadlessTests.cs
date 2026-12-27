@@ -70,7 +70,7 @@ public class HeadlessTests
         if (OperatingSystem.IsWindows()) Assert.Ignore("The stand-in for the game is a shell script.");
         var script = Path.Combine(run, "game.sh");
         // One line of arguments for each start.
-        File.WriteAllText(script, "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/starts\"\nexec sleep 120\n");
+        File.WriteAllText(script, "#!/bin/sh\necho \"$* gc=$DOTNET_gcConcurrent\" >> \"$(dirname \"$0\")/starts\"\nexec sleep 120\n");
         if (!OperatingSystem.IsWindows())
             File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var game = new GameInstall(run, script, Path.Combine(run, "Mods"), "1.7", []);
@@ -100,6 +100,9 @@ public class HeadlessTests
         var lines = File.ReadAllLines(starts);
         Assert.That(lines, Has.Length.EqualTo(2));
         Assert.That(lines.Select(l => l.Split(' ').Contains("-headless")), Is.All.EqualTo(headless));
+        // A headless game's start can break on a background collection; a game with windows keeps its settings.
+        var set = Environment.GetEnvironmentVariable(Peer.BackgroundGcVariable);
+        Assert.That(lines.Select(l => l.Split("gc=")[1]), Is.All.EqualTo(set ?? (headless ? "0" : "")));
     }
 
     /// <summary>A case that changes a window between two that only read the game's state.</summary>
@@ -170,11 +173,12 @@ public class HeadlessTests
     {
         JsonObject environment = new() { ["suite"] = "s" };
         Run.DescribeMode(environment, headless: false);
-        Assert.That(environment.ContainsKey("headless"), Is.False);
+        Assert.That(environment.Select(e => e.Key), Is.EqualTo(new[] { "suite" }));
         Run.DescribeMode(environment, headless: true);
         var report = new Report { Name = "My Mod", RunDir = run, Cases = [], Environment = environment, Evidence = [] };
         Assert.That(report.Markdown(), Does.Contain("| headless | yes (--headless)"));
         Assert.That((string)report.Json()["environment"]!["headless"]!, Does.StartWith("yes"));
+        Assert.That(report.Markdown(), Does.Contain("| garbage_collection | DOTNET_gcConcurrent="));
     }
 
     [Test]
