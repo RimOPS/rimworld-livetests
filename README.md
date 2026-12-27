@@ -759,10 +759,10 @@ window.
 
 RimWorld 1.7 adds the fields that mods such as Vanilla Expanded Framework ask for while it loads them. Sometimes its
 .NET runtime can't, and gives up with `the GC in use can't migrate instances`: its code refuses while a garbage
-collection runs in the background. The mods then log errors and desync for as long as that game runs. We saw it in 2 of
-20 headless starts on a Mac, and in none of 254 with windows. So the runner turns background collections off for
-headless games (`DOTNET_gcConcurrent=0`, unless you set that variable yourself), and the report's environment table says
-so.
+collection runs in the background. The mods then log errors and desync for as long as that game runs. On a Mac we saw it
+in several headless starts, and in none of more than 250 with windows. So the runner turns background collections off
+for headless games (`DOTNET_gcConcurrent=0`, unless you set that variable yourself), and the report's environment table
+says so.
 
 The runner starts such a game again, up to three starts in all, before any case runs in it, with or without windows. A
 game that a case starts later or restarts is checked too. The report's environment table names it under `started_again`,
