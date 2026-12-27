@@ -771,6 +771,9 @@ the variable yourself:
 DOTNET_gcConcurrent=1 <the runner> --headless
 ```
 
+The cost is longer single pauses, because a full collection now stops the game until it is done: up to 0.3 s instead of
+0.02 s in one long suite, far below the 15 s that the runner waits for an event.
+
 The setting does not prevent every broken start: the runtime also refuses when an object of a changed class exists
 already.
 
