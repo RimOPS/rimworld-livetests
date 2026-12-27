@@ -755,6 +755,18 @@ still pass. Look at the number of BLOCKED cases before you rely on it. A later c
 mark too. An unmarked case that waits for a game to draw is BLOCKED at that point and stops the suite, as for a covered
 window.
 
+### A game that starts broken
+
+RimWorld 1.7 adds the fields that mods such as Vanilla Expanded Framework ask for while it loads them. Sometimes its .NET
+runtime can't, and gives up with `the GC in use can't migrate instances`: its code refuses while a garbage collection
+runs in the background. The mods then log errors and desync for as long as that game runs. We saw it in 2 of 20
+headless starts on a Mac, and in none of 254 with windows.
+
+The runner starts such a game again, up to three starts in all, before any case runs. The report's environment table
+names it under `started_again`, and the broken start's log is kept beside the game's own, such as `client.broken-1.log`.
+If the third start is broken too, the suite ends with a setup error that names the cause. Any other failed field is a
+mod's own error and is left alone.
+
 ## Developing
 
 ```sh
