@@ -178,7 +178,28 @@ public class HeadlessTests
         var report = new Report { Name = "My Mod", RunDir = run, Cases = [], Environment = environment, Evidence = [] };
         Assert.That(report.Markdown(), Does.Contain("| headless | yes (--headless)"));
         Assert.That((string)report.Json()["environment"]!["headless"]!, Does.StartWith("yes"));
-        Assert.That(report.Markdown(), Does.Contain("| garbage_collection | DOTNET_gcConcurrent="));
+    }
+
+    // The tester's value is the runner's own environment, which every game inherits.
+    [TestCase(null, "DOTNET_gcConcurrent=0 for headless games, unless")]
+    [TestCase("0", "DOTNET_gcConcurrent=0 from the runner's own environment")]
+    [TestCase("1", "DOTNET_gcConcurrent=1 from the runner's own environment")]
+    public void TheReportNamesTheCollectionSettingOfAHeadlessRun(string? set, string expected)
+    {
+        var before = Environment.GetEnvironmentVariable(Peer.BackgroundGcVariable);
+        JsonObject environment = [];
+        try
+        {
+            Environment.SetEnvironmentVariable(Peer.BackgroundGcVariable, set);
+            Run.DescribeMode(environment, headless: false);
+            Assert.That(environment, Is.Empty);
+            Run.DescribeMode(environment, headless: true);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(Peer.BackgroundGcVariable, before);
+        }
+        Assert.That((string?)environment["garbage_collection"], Does.StartWith(expected).And.Contain("unless a case starts one with its own value"));
     }
 
     [Test]

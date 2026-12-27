@@ -63,8 +63,9 @@ public class BrokenStartTests
     }
 
     /// <summary>
-    /// A stand-in for the game: each start writes its number, arguments and the variable a restart was given, then the
-    /// line for that start, then that it is done, and runs until it is stopped. Later starts repeat the last line.
+    /// A stand-in for the game: each start writes the variable a restart was given and its arguments, and its garbage
+    /// collection setting to a file of its own. Then it logs its number, the line for that start and that it is done, and
+    /// runs until it is stopped. Later starts repeat the last line.
     /// </summary>
     private GameInstall FakeGame(params string[] lines)
     {
@@ -74,6 +75,7 @@ public class BrokenStartTests
         File.WriteAllText(script, $"""
             #!/bin/sh
             cd "$(dirname "$0")"
+            echo "$DOTNET_gcConcurrent" >> collections
             echo "$MP_RESTART $*" >> starts
             n=$(wc -l < starts | tr -d ' ')
             [ $n -gt {lines.Length} ] && n={lines.Length}
@@ -87,7 +89,7 @@ public class BrokenStartTests
         return new GameInstall(run, script, Path.Combine(run, "Mods"), "1.7", []);
     }
 
-    private Peer NewPeer() => new("client", run, journal, []);
+    private Peer NewPeer(bool headless = false) => new("client", run, journal, []) { Headless = headless };
 
     private string[] Starts => File.ReadAllLines(Path.Combine(run, "starts"));
 
@@ -186,6 +188,49 @@ public class BrokenStartTests
         Assert.That(Starts.Select(s => s.Split(' ')[0]), Is.EqualTo(new[] { "", "join", "join" }));
         Assert.That(File.ReadAllText(peer.LogPath), Is.EqualTo("begin 1\nhealthy\nstart is done\nbegin 3\nhealthy again\nstart is done\n"));
         Assert.That(File.ReadAllText(peer.BrokenLogs.Single()), Does.StartWith("begin 2\n" + Broken));
+    }
+
+    /// <summary>What a start gets for <see cref="Peer.BackgroundGcVariable"/>: the tester's value, or 0 when headless.</summary>
+    private static string Collections(bool headless) =>
+        Environment.GetEnvironmentVariable(Peer.BackgroundGcVariable) ?? (headless ? "0" : "");
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task AGameStartedLaterAndStartedAgainGetsTheSameCollectionSetting(bool headless)
+    {
+        var game = FakeGame(Broken, "healthy");
+        using var peer = NewPeer(headless);
+        using var api = new Api(peer);
+        peer.Prepare(game, run, "Client");
+        peer.LaunchLater([], new Dictionary<string, string>());
+        try
+        {
+            await WaitReady(peer);
+        }
+        finally
+        {
+            Run.StopGames([peer], journal, TimeSpan.FromSeconds(10));
+        }
+        Assert.That(File.ReadAllLines(Path.Combine(run, "collections")), Is.EqualTo(new[] { Collections(headless), Collections(headless) }));
+    }
+
+    [Test]
+    public async Task ALaunchsOwnCollectionSettingWinsAlsoWhenItIsStartedAgain()
+    {
+        var game = FakeGame(Broken, "healthy");
+        using var peer = NewPeer(headless: true);
+        using var api = new Api(peer);
+        peer.Prepare(game, run, "Client");
+        peer.LaunchLater([], new Dictionary<string, string> { [Peer.BackgroundGcVariable] = "own" });
+        try
+        {
+            await WaitReady(peer);
+        }
+        finally
+        {
+            Run.StopGames([peer], journal, TimeSpan.FromSeconds(10));
+        }
+        Assert.That(File.ReadAllLines(Path.Combine(run, "collections")), Is.EqualTo(new[] { "own", "own" }));
     }
 
     [Test]

@@ -492,8 +492,10 @@ internal sealed class Run(Options options, string workDir, Journal journal)
     {
         if (!headless) return;
         environment["headless"] = "yes (--headless): the games had no windows and drew no interface";
-        environment["garbage_collection"] = $"{Peer.BackgroundGcVariable}={System.Environment.GetEnvironmentVariable(Peer.BackgroundGcVariable) ?? "0"}"
-            + " (0: none in the background, which can break a headless game's start)";
+        // Only what every game gets: a launch's own environment comes after it (Peer.Launch).
+        environment["garbage_collection"] = $"{Peer.BackgroundGcVariable}={Peer.HeadlessBackgroundGc} "
+            + (Peer.TestersBackgroundGc == null ? "for headless games" : "from the runner's own environment")
+            + ", unless a case starts one with its own value (0: no collections in the background, which can break a headless game's start)";
     }
 
     /// <summary>Names in a report's environment the games that had to be started again; without one it has no such entry.</summary>

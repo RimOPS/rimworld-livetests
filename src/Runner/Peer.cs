@@ -150,6 +150,12 @@ internal sealed partial class Peer : IDisposable
     /// <summary>The .NET setting for garbage collections in the background: 0 turns them off.</summary>
     internal const string BackgroundGcVariable = "DOTNET_gcConcurrent";
 
+    /// <summary>The value the tester set for <see cref="BackgroundGcVariable"/>, or null.</summary>
+    internal static string? TestersBackgroundGc => Environment.GetEnvironmentVariable(BackgroundGcVariable);
+
+    /// <summary>What a headless game gets for <see cref="BackgroundGcVariable"/> unless its launch sets it.</summary>
+    internal static string HeadlessBackgroundGc => TestersBackgroundGc ?? "0";
+
     private void Launch(GameInstall game, string runDir, string username, string[] gameArgs,
         IReadOnlyDictionary<string, string> environment, bool append)
     {
@@ -186,9 +192,9 @@ internal sealed partial class Peer : IDisposable
         info.Environment["SteamAppId"] = GameInstall.SteamAppId;
         info.Environment["LIVETEST_REQUEST"] = RequestPath;
         info.Environment["LIVETEST_ROLE"] = Role;
-        // A headless game runs background collections while it loads its mods, and one of them at the wrong moment breaks the
-        // start (IsBrokenStart). A value the tester set stays.
-        if (Headless) info.Environment.TryAdd(BackgroundGcVariable, "0");
+        // A headless game runs background collections while it loads its mods, and one of them at the wrong moment can break
+        // the start (IsBrokenStart).
+        if (Headless) info.Environment[BackgroundGcVariable] = HeadlessBackgroundGc;
         foreach (var (name, value) in environment) info.Environment[name] = value;
         process = new Process { StartInfo = info };
         if (logWriter != null)
