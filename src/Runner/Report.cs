@@ -23,6 +23,7 @@ internal sealed class Report
     public required string RunDir { get; init; }
     public required List<CaseResult> Cases { get; init; }
     public required JsonObject Environment { get; init; }
+    /// <summary>What every game of the suite was asked and answered. Hold its lock to use it: see <see cref="Peer.Record"/>.</summary>
     public required JsonArray Evidence { get; init; }
     public List<LogError> LogErrors { get; } = [];
     public string? Error { get; set; }
@@ -128,8 +129,14 @@ internal sealed class Report
         {
             ["peer"] = e.Peer, ["line"] = e.Line, ["known_issue"] = e.Known?.Id, ["expected_in"] = e.ExpectedIn
         }).ToArray()),
-        ["evidence"] = Evidence.DeepClone(),
+        ["evidence"] = EvidenceCopy(),
     };
+
+    // A case that gave up on a game can leave a request to it behind, which still adds what that game answers.
+    private JsonNode EvidenceCopy()
+    {
+        lock (Evidence) return Evidence.DeepClone();
+    }
 
     /// <summary>Writes report.md/json and report.zip (with logs and mod lists), with personal paths removed.</summary>
     public string Write(IEnumerable<Peer> peers)

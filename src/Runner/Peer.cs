@@ -430,6 +430,15 @@ internal sealed partial class Peer : IDisposable
             throw new SetupException($"The test mod did not load in the {Role} game. See {LogPath}");
     }
 
+    /// <summary>
+    /// Adds an entry to the run's evidence. All games of a suite share that list, and a suite may ask two of them at the
+    /// same time, so every use of it holds its lock.
+    /// </summary>
+    internal void Record(JsonObject entry)
+    {
+        lock (evidence) evidence.Add((JsonNode)entry);
+    }
+
     /// <summary>Invokes one exactly named test action. A POST is never retried: its outcome may be uncertain.</summary>
     public async Task InvokeAsync(string name, CancellationToken ct)
     {
@@ -469,7 +478,7 @@ internal sealed partial class Peer : IDisposable
             using var response = await Http.PostAsync(runUrl, content, ct);
             // RIMAPI answers a refused or failed action with an error status and its reason in the body.
             var result = ParseAnswer(response.StatusCode, await response.Content.ReadAsStringAsync(ct));
-            evidence.Add((JsonNode)new JsonObject { ["peer"] = Role, ["action"] = name, ["result"] = result?.DeepClone() });
+            Record(new JsonObject { ["peer"] = Role, ["action"] = name, ["result"] = result?.DeepClone() });
             if ((bool?)result?["success"] != true)
                 throw new InvalidOperationException($"'{fullName}' failed on {Role}: {ApiError(response.StatusCode, result)}");
         }
@@ -534,7 +543,7 @@ internal sealed partial class Peer : IDisposable
                     others.Add((string?)value["request"] ?? "no request");
                     continue;
                 }
-                evidence.Add((JsonNode)new JsonObject { ["peer"] = Role, ["event"] = value.DeepClone() });
+                Record(new JsonObject { ["peer"] = Role, ["event"] = value.DeepClone() });
                 return value["data"]!.AsObject();
             }
             if (DateTime.UtcNow >= deadline)
@@ -572,7 +581,8 @@ internal sealed partial class Peer : IDisposable
     /// <summary>
     /// Invokes an action with its request, and waits for the event of this request: the test mod writes the request's ID,
     /// such as "client-12", on every event the request causes. Another event with the same phase is left alone, such as
-    /// the one that the other player's command writes in this game.
+    /// the one that the other player's command writes in this game. Several games can be asked at the same time, but one
+    /// game takes one request after another: each request overwrites the file of the one before.
     /// </summary>
     public Task<JsonObject> RequestAsync(string action, string phase, JsonObject request, CancellationToken ct, int timeoutSeconds = 15)
     {
