@@ -437,8 +437,8 @@ ExactConditions["door open"] = request =>
 - The game must be paused. What either player ordered before the wait comes first. A setting that Multiplayer sends a
   moment after its last change, such as a slider, may not: wait for its effect first.
 - The wait fails after `within` ticks: without it 10,000, and for "ticks" 1,000 more than its `count`. They count on the map
-  named `map`, or on the first map. If that
-  map stands still for 600 steps, about 10 seconds, the wait fails too.
+  named `map`, or on the first map. If that map stands still for 600 steps, about 10 seconds (5 with the
+  [faster clock](#a-faster-clock)), the wait fails too.
 - When only one game stops, the case fails at once with what both noted. The two are apart from then on, as after a desync,
   and need `ResyncClientAsync`.
 - The games stop because the condition held at some tick of the step. It may be false again by the end, so check in the
@@ -726,7 +726,7 @@ To update, change `LiveTestsHarnessCommit` and `LiveTestsHarnessVersion`, and co
 
 ```
 <executable> [--suite <name>[,<name>...]|all] [--game <path>] [--dlc all|none|Royalty,...] [--mod <dir>]...
-             [--client-config <mod>=<file>]... [--headless] [--keep-open] [--port <n>]
+             [--client-config <mod>=<file>]... [--headless [--fast-clock]] [--keep-open] [--port <n>]
              [--dashboard-host <address>]
 <executable> cleanup
 ```
@@ -842,6 +842,18 @@ A headless run reports it BLOCKED with that reason, without running it, and goes
 still pass. Look at the number of BLOCKED cases before you rely on it. A later case that uses what it sets up needs the
 mark too. An unmarked case that waits for a game to draw is BLOCKED at that point and stops the suite, as for a covered
 window.
+
+### A faster clock
+
+`--headless --fast-clock` lets the server of a Multiplayer game hand out up to 120 steps per second instead of 60, so every
+speed can run twice as fast. What happens in a step does not change. A game that can't keep up gets fewer steps, as always.
+
+- **Use it** to repeat long suites while you work on a case, best together with `RunUntilExactAsync` and Ultrafast.
+- **Don't use it** for a suite about pausing, joining, async time or time votes, or as the only proof of a fix: players have
+  60 steps. With it an order takes twice as many ticks to reach both games, so an ordinary pause comes that much later.
+- It needs `--headless`, and does nothing in a suite without Multiplayer. The report's environment table names it under
+  `server_clock`, and the dashboard shows FAST CLOCK. A suite fails when it hosts and its server has another clock than the
+  run asked for, for example because a new Multiplayer version changed the code that the test mod patches.
 
 ### A game that starts broken
 

@@ -132,6 +132,7 @@
     <h1 id="title">Live tests</h1>
     <span class="spacer"></span>
     <span class="badge big s-HEADLESS" id="headless" hidden title="The games run without windows (--headless) and draw no interface">HEADLESS</span>
+    <span class="badge big s-HEADLESS" id="fastclock" hidden title="Multiplayer games run twice as many steps per second (--fast-clock)">FAST CLOCK</span>
     <span class="elapsed" id="elapsed"></span>
     <span class="badge big s-RUNNING" id="status">RUNNING</span>
   </header>
@@ -214,6 +215,7 @@
       + (d.suites.length === 1 ? " · " + d.suites[0].name : "");
     $("title").textContent = (d.name || "") + " live tests";
     $("headless").hidden = !d.headless;
+    $("fastclock").hidden = !d.fast_clock;
     $("elapsed").textContent = dur(d.elapsed_seconds);
     const status = d.result ? d.result.status : "RUNNING";
     $("status").className = "badge big " + cls(status);

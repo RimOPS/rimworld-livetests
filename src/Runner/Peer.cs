@@ -40,6 +40,18 @@ internal sealed partial class Peer : IDisposable
     /// </summary>
     public bool Headless { get; init; }
 
+    /// <summary>
+    /// Whether a Multiplayer server in this game hands out <see cref="FastClockSteps"/> steps per second instead of 60
+    /// (--fast-clock). Only the hosting game has a server.
+    /// </summary>
+    public bool FastClock { get; init; }
+
+    /// <summary>The steps per second with --fast-clock.</summary>
+    internal const int FastClockSteps = 120;
+
+    /// <summary>Tells the test mod how many steps per second a server in its game hands out.</summary>
+    internal const string ServerStepsVariable = "LIVETEST_SERVER_STEPS";
+
     // RIMAPI listens under this name, so requests keep it; ConnectAsync picks the address.
     private string BaseUrl => $"http://localhost:{ApiPort}";
 
@@ -192,6 +204,21 @@ internal sealed partial class Peer : IDisposable
     /// <summary>What a headless game gets for <see cref="BackgroundGcVariable"/> unless its launch sets it.</summary>
     internal static string HeadlessBackgroundGc => TestersBackgroundGc ?? "0";
 
+    /// <summary>Fills in what a start of this game gets, on top of the runner's own environment.</summary>
+    internal void SetEnvironment(IDictionary<string, string?> variables, IReadOnlyDictionary<string, string> launch)
+    {
+        variables["SteamAppId"] = GameInstall.SteamAppId;
+        variables["LIVETEST_REQUEST"] = RequestPath;
+        variables["LIVETEST_ROLE"] = Role;
+        // Without the option a value from the runner's own environment must not count.
+        variables.Remove(ServerStepsVariable);
+        if (FastClock) variables[ServerStepsVariable] = FastClockSteps.ToString();
+        // A headless game runs background collections while it loads its mods, and one of them at the wrong moment can break
+        // the start (IsBrokenStart).
+        if (Headless) variables[BackgroundGcVariable] = HeadlessBackgroundGc;
+        foreach (var (name, value) in launch) variables[name] = value;
+    }
+
     private void Launch(GameInstall game, string runDir, string username, string[] gameArgs,
         IReadOnlyDictionary<string, string> environment, bool append)
     {
@@ -225,13 +252,7 @@ internal sealed partial class Peer : IDisposable
         }
         info.WorkingDirectory = runDir;
         info.UseShellExecute = false;
-        info.Environment["SteamAppId"] = GameInstall.SteamAppId;
-        info.Environment["LIVETEST_REQUEST"] = RequestPath;
-        info.Environment["LIVETEST_ROLE"] = Role;
-        // A headless game runs background collections while it loads its mods, and one of them at the wrong moment can break
-        // the start (IsBrokenStart).
-        if (Headless) info.Environment[BackgroundGcVariable] = HeadlessBackgroundGc;
-        foreach (var (name, value) in environment) info.Environment[name] = value;
+        SetEnvironment(info.Environment, environment);
         process = new Process { StartInfo = info };
         if (logWriter != null)
         {

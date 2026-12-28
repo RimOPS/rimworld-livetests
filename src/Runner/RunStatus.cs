@@ -29,6 +29,7 @@ internal sealed class RunStatus
     private string phase = "setup";
     private string? name, resultsDir;
     private bool headless;
+    private bool fastClock;
     private readonly List<(string Role, string State, double? Seconds)> games = [];
     private readonly List<SuiteState> suites = [];
     private CaseResult? running;
@@ -50,10 +51,10 @@ internal sealed class RunStatus
         public string? Detail { get; set; }
     }
 
-    /// <summary>What is tested, as the repo's manifest names it, and whether its games start without windows.</summary>
-    public void Describe(string name, bool headless = false)
+    /// <summary>What is tested, as the repo's manifest names it, whether its games start without windows, and whether with the faster clock.</summary>
+    public void Describe(string name, bool headless = false, bool fastClock = false)
     {
-        lock (gate) (this.name, this.headless) = (name, headless);
+        lock (gate) (this.name, this.headless, this.fastClock) = (name, headless, fastClock);
     }
 
     /// <summary>A suite of the run, listed before its cases are known.</summary>
@@ -183,7 +184,7 @@ internal sealed class RunStatus
         {
             return new JsonObject
             {
-                ["run_id"] = Id, ["name"] = name, ["headless"] = headless, ["phase"] = phase, ["phases"] = new JsonArray(Phases.Select(p => (JsonNode)p).ToArray()),
+                ["run_id"] = Id, ["name"] = name, ["headless"] = headless, ["fast_clock"] = fastClock, ["phase"] = phase, ["phases"] = new JsonArray(Phases.Select(p => (JsonNode)p).ToArray()),
                 ["done"] = result != null,
                 ["started_at"] = startedAt.ToString("O"),
                 ["elapsed_seconds"] = Math.Round(seconds ?? clock.Elapsed.TotalSeconds, 1),
