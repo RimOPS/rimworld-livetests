@@ -69,10 +69,8 @@ public class BrokenStartTests
     /// </summary>
     private GameInstall FakeGame(params string[] lines)
     {
-        if (OperatingSystem.IsWindows()) Assert.Ignore("The stand-in for the game is a shell script.");
-        for (var i = 0; i < lines.Length; i++) File.WriteAllText(Path.Combine(run, $"line{i + 1}"), lines[i] + "\n");
-        var script = Path.Combine(run, "game.sh");
-        File.WriteAllText(script, $"""
+        for (var i = 0; i < lines.Length; i++) File.WriteAllText(Path.Combine(run, $"line{i + 1}"), lines[i] + Environment.NewLine);
+        var shell = $"""
             #!/bin/sh
             cd "$(dirname "$0")"
             echo "$DOTNET_gcConcurrent" >> collections
@@ -83,7 +81,24 @@ public class BrokenStartTests
             cat "line$n"
             echo "start is done"
             exec sleep 120
-            """);
+            """;
+        // The same for Windows, where ping does the waiting.
+        var batch = $"""
+            @echo off
+            cd /d "%~dp0"
+            >>collections echo(%DOTNET_gcConcurrent%
+            >>starts echo %MP_RESTART% %*
+            for /f %%c in ('type starts ^| %SystemRoot%\System32\find.exe /c /v ""') do set all=%%c
+            set n=%all%
+            if %n% GTR {lines.Length} set n={lines.Length}
+            echo begin %all%
+            type line%n%
+            echo start is done
+            %SystemRoot%\System32\ping.exe -n 120 127.0.0.1 >nul 2>&1
+
+            """;
+        var script = Path.Combine(run, OperatingSystem.IsWindows() ? "game.cmd" : "game.sh");
+        File.WriteAllText(script, OperatingSystem.IsWindows() ? batch.ReplaceLineEndings("\r\n") : shell);
         if (!OperatingSystem.IsWindows())
             File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         return new GameInstall(run, script, Path.Combine(run, "Mods"), "1.7", []);
@@ -92,6 +107,9 @@ public class BrokenStartTests
     private Peer NewPeer(bool headless = false) => new("client", run, journal, []) { Headless = headless };
 
     private string[] Starts => File.ReadAllLines(Path.Combine(run, "starts"));
+
+    /// <summary>A log's text with the same line ends on every system.</summary>
+    private static string LogText(string path) => File.ReadAllText(path).Replace("\r", "");
 
     private static Task WaitReady(Peer peer) => peer.WaitReadyAsync(playing: false, TimeSpan.FromSeconds(30), CancellationToken.None);
 
@@ -118,9 +136,9 @@ public class BrokenStartTests
         }
         Assert.That(Starts, Has.Length.EqualTo(2));
         Assert.That(Starts[1], Is.EqualTo(Starts[0]), "the arguments of both starts");
-        Assert.That(File.ReadAllText(peer.LogPath), Is.EqualTo("begin 2\nhealthy\nstart is done\n"));
+        Assert.That(LogText(peer.LogPath), Is.EqualTo("begin 2\nhealthy\nstart is done\n"));
         Assert.That(peer.BrokenLogs, Is.EqualTo(new[] { Path.Combine(run, "client.broken-1.log") }));
-        Assert.That(File.ReadAllText(peer.BrokenLogs[0]), Does.StartWith("begin 1\n" + Broken));
+        Assert.That(LogText(peer.BrokenLogs[0]), Does.StartWith("begin 1\n" + Broken));
     }
 
     [TestCase("healthy")]
@@ -141,7 +159,7 @@ public class BrokenStartTests
         }
         Assert.That(Starts, Has.Length.EqualTo(1));
         Assert.That(peer.BrokenLogs, Is.Empty);
-        Assert.That(File.ReadAllText(peer.LogPath), Does.Contain(line));
+        Assert.That(LogText(peer.LogPath), Does.Contain(line));
     }
 
     [Test]
@@ -163,7 +181,7 @@ public class BrokenStartTests
         Assert.That(Starts, Has.Length.EqualTo(Peer.MaxStarts));
         // The last start's lines stay in the game's log, which the message names.
         Assert.That(peer.BrokenLogs, Has.Count.EqualTo(Peer.MaxStarts - 1));
-        Assert.That(File.ReadAllText(peer.LogPath), Does.StartWith("begin 3\n"));
+        Assert.That(LogText(peer.LogPath), Does.StartWith("begin 3\n"));
     }
 
     [Test]
@@ -186,8 +204,8 @@ public class BrokenStartTests
             Run.StopGames([peer], journal, TimeSpan.FromSeconds(10));
         }
         Assert.That(Starts.Select(s => s.Split(' ')[0]), Is.EqualTo(new[] { "", "join", "join" }));
-        Assert.That(File.ReadAllText(peer.LogPath), Is.EqualTo("begin 1\nhealthy\nstart is done\nbegin 3\nhealthy again\nstart is done\n"));
-        Assert.That(File.ReadAllText(peer.BrokenLogs.Single()), Does.StartWith("begin 2\n" + Broken));
+        Assert.That(LogText(peer.LogPath), Is.EqualTo("begin 1\nhealthy\nstart is done\nbegin 3\nhealthy again\nstart is done\n"));
+        Assert.That(LogText(peer.BrokenLogs.Single()), Does.StartWith("begin 2\n" + Broken));
     }
 
     /// <summary>What a start gets for <see cref="Peer.BackgroundGcVariable"/>: the tester's value, or 0 when headless.</summary>
