@@ -725,6 +725,25 @@ Exit codes: 0 pass, 1 failure, 2 setup problem, 3 interrupted, 4 blocked (a case
 as a GUI case with its game window covered). A case BLOCKED before it ran, for a DLC that is not loaded or a window that a
 headless run does not have, does not change the exit code.
 
+### The Windows inactivity timer
+
+Windows counts the time without keyboard or mouse input, and then turns the display off, sleeps, starts the screen saver
+or locks the session. A game draws nothing in a locked session, so a case that needs a drawn window is BLOCKED there.
+When a script or an agent starts a run, part of that time may have passed already. So on Windows a run first resets the
+timer, and says so in one line:
+
+- `SetThreadExecutionState` resets the display and sleep timers;
+- a mouse move by zero pixels counts as input, for the screen saver and the policy that locks an inactive session. It
+  moves no pointer, types nothing and takes no focus.
+
+On Windows 11 each of the two restarted the display and the screen saver timeouts. The sleep timeout and the lock policy
+were not tested.
+
+The run changes no Windows setting. **It resets the timer once, at the start:** a run longer than the timeout can still
+be interrupted, so set longer timeouts on a computer that runs long suites unattended. When the session is already
+locked or Windows does not take the reset, the runner prints a warning and goes on. `cleanup`, `fetch`, `bundle` and
+`--help` do not reset the timer, and on macOS and Linux nothing happens.
+
 ### Headless runs
 
 `--headless` starts every game of the run without a window, also one that restarts or that a case starts later. It
