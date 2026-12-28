@@ -496,10 +496,11 @@ SnapshotFields.Add(snapshot => snapshot["my_total"] = GameReady ? Find.World.Get
 while it leaves, joins and rejoins. It needs a paused game, and leaves the client joined again.
 
 After a failed case, `ResyncClientAsync` brings the client back the same way, from whatever state the case left it in:
-desynced, apart from the host without a desync, or still in sync. It only needs the host's game paused. The next case
-then starts from a fresh join point, with a new client game and the host's game reloaded, so neither keeps what the
-failed case left in unsaved state. Prefer it to `rejoin`, whose replay of every command since the last join point can
-desync again.
+desynced, apart from the host without a desync, still in sync, already disconnected, such as after a timeout, still
+joining, or no longer answering. It only needs the host's game paused. The next case then starts from a fresh join point,
+with a new client game and the host's game reloaded, so neither keeps what the failed case left in unsaved state. Prefer
+it to `rejoin`, whose replay of every command since the last join point can desync again. If the client cannot be brought
+back, the suite ends as FAIL, and its report holds the cases that ran.
 
 A suite defined with `arbiter: true` also runs Multiplayer's arbiter, a third game without a window. The host asks for it
 as a player's host does (`{"arbiter": true}` in the `host` request, which `Connect` sends), and the snapshot's

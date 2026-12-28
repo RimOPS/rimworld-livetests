@@ -456,22 +456,7 @@ internal sealed class Run(Options options, string workDir, Journal journal)
             status.SetCases(suiteDefinition.Name, report.Cases);
             status.SetPhase("cases");
             Console.WriteLine($"Running {suite.Cases.Count} cases:");
-            try
-            {
-                await suite.RunAsync();
-            }
-            catch (CaseFailure e)
-            {
-                report.Error = e.Message;
-            }
-            catch (CaseBlocked e)
-            {
-                report.Blocked = e.Message;
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                report.Interrupted = true;
-            }
+            await RunCasesAsync(suite, report, options.Verbose, ct);
         }
         finally
         {
@@ -497,6 +482,35 @@ internal sealed class Run(Options options, string workDir, Journal journal)
         Console.WriteLine("Checking the game logs for errors...");
         report.CollectLogErrors(peers, KnownIssue.LoadEmbedded(), suiteDefinition.ErrorMarkers);
         return new SuiteRun(report, report.Write(peers), peers);
+    }
+
+    /// <summary>
+    /// Runs a suite's cases and notes in the report why they stopped early. That includes an error outside a case, such as
+    /// a client that could not be brought back after a failed one, so the report still holds the cases that ran.
+    /// </summary>
+    internal static async Task RunCasesAsync(SuiteBase suite, Report report, bool verbose, CancellationToken ct)
+    {
+        try
+        {
+            await suite.RunAsync();
+        }
+        catch (CaseFailure e)
+        {
+            report.Error = e.Message;
+        }
+        catch (CaseBlocked e)
+        {
+            report.Blocked = e.Message;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            report.Interrupted = true;
+        }
+        catch (Exception e)
+        {
+            report.Error = "Unexpected error: " + e.Message;
+            if (verbose) Console.Error.WriteLine(e);
+        }
     }
 
     /// <summary>Says in a report's environment that the run was headless; a run with windows has no such entry.</summary>
