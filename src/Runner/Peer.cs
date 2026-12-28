@@ -554,6 +554,22 @@ internal sealed partial class Peer : IDisposable
         }
     }
 
+    /// <summary>
+    /// The first event with this phase that fits, among the log lines the tail has not read yet; null when there is none.
+    /// It asks the game nothing, for an event that comes some time after the action that causes it.
+    /// </summary>
+    internal JsonObject? NewEvent(LogTail tail, string phase, Func<JsonObject, bool> fits)
+    {
+        foreach (var line in tail.ReadNewLines())
+        {
+            var value = ParseEvent(line);
+            if (value == null || (string?)value["phase"] != phase || !fits(value["data"]!.AsObject())) continue;
+            Record(new JsonObject { ["peer"] = Role, ["event"] = value.DeepClone() });
+            return value["data"]!.AsObject();
+        }
+        return null;
+    }
+
     public Task<JsonObject> SnapshotAsync(CancellationToken ct) => EventAsync("snapshot", "snapshot", ct);
 
     /// <summary>

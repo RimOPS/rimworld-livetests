@@ -1,0 +1,156 @@
+using System.Text.Json.Nodes;
+
+namespace LiveTests.Runner;
+
+// Waits after which both games stop themselves, at the end of the step in which a condition first holds.
+internal abstract partial class MultiplayerSuite
+{
+    /// <summary>How long ending a failed wait may take.</summary>
+    private const int ExactCleanupSeconds = 10;
+
+    // Counts up through a suite, so that a command that comes late can't be taken for one of a later wait.
+    private int exactWaits;
+
+    /// <summary>
+    /// Runs the paused game at <paramref name="speed"/> until <paramref name="until"/> holds, and both games stop themselves
+    /// at the end of that step: at the same tick, and at most one step late. <paramref name="until"/> is one of the test
+    /// mod's <c>ExactConditions</c>, and <paramref name="with"/> holds its arguments, such as <c>count</c> for "ticks". It
+    /// can also hold <c>within</c>, after how many ticks the wait fails (without it 10,000, and for "ticks" 1,000 more than its
+    /// <c>count</c>), and <c>map</c>, the name of the
+    /// map whose ticks count (the first without it). What either player ordered before comes first. A setting that
+    /// Multiplayer sends a moment after its last change may not: wait for its effect before.
+    /// <para>
+    /// Fails when the condition does not come in time, and when the two games did not do the same, with what both noted.
+    /// After a stop of only one game the two are apart for good, as after a desync: see <see cref="ResyncClientAsync"/>.
+    /// Returns what both games noted: <c>reason</c>, <c>start</c>, <c>hit</c>, <c>late</c>, <c>at_start</c> when it held
+    /// already and no time went by, and <c>stop</c> with every clock.
+    /// </para>
+    /// <para>
+    /// The ordinary pause (<see cref="RunPairUntil"/>, "pause") goes through the server, as a player's does. Cases about
+    /// pausing, joining, async time and time votes keep it, and so does a suite with an arbiter.
+    /// </para>
+    /// </summary>
+    protected async Task<JsonObject> RunUntilExactAsync(string until, JsonObject? with = null, string speed = "Normal", int timeoutSeconds = 180)
+    {
+        if (Arbiter != null)
+            throw new CaseFailure("RunUntilExactAsync does not compare the arbiter's stop yet: use the ordinary pause in a suite with an arbiter");
+        var request = (JsonObject)(with ?? []).DeepClone();
+        if (ExactWaits.Reserved.Where(request.ContainsKey).ToList() is { Count: > 0 } reserved)
+            throw new CaseFailure($"\"{string.Join("\", \"", reserved)}\" can't be an argument of a condition, as every wait has its own: {request.ToJsonString()}");
+        var id = ++exactWaits;
+        (request["id"], request["until"], request["speed"]) = (id, until, speed);
+        var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
+        await WaitPair(p => p.All(MultiplayerAcceptance.Paused), Math.Min(PauseGraceSeconds, timeoutSeconds));
+        Peer[] peers = [host, client];
+        var results = new JsonObject?[2];
+        try
+        {
+            var tails = peers.Select(p => new LogTail(p.LogPath)).ToArray();
+            await Task.WhenAll(peers.Select(p => p.RequestAsync("run until exact", "exact_sent", request, ct)));
+            await ExactStopsAsync(id, request, peers, tails, results, deadline);
+            if (ExactWaits.Problem(results[0]!, results[1]!) is { } problem) throw new CaseFailure($"{problem}: {request.ToJsonString()}");
+            var paused = await WaitPair(p => p.All(MultiplayerAcceptance.Paused), PauseGraceSeconds);
+            for (var i = 0; i < 2; i++)
+                if (ExactWaits.MovedOn(results[i]!, paused[i]) is { } moved)
+                    throw new CaseFailure($"The {peers[i].Role}'s game went on after its stop: {moved}");
+            return (JsonObject)results[0]!["same"]!.DeepClone();
+        }
+        catch (Exception e) when (e is CaseFailure or TimeoutException or InvalidOperationException)
+        {
+            var evidence = e is CaseFailure { Evidence: JsonObject own } ? (JsonObject)own.DeepClone() : new JsonObject();
+            evidence["wait"] = request.DeepClone();
+            evidence["cleanup"] = await EndExactAsync(id, peers, results);
+            for (var i = 0; i < 2; i++) evidence[peers[i].Role + "_stop"] = results[i]?.DeepClone();
+            throw new CaseFailure($"{e.Message}. Host: {ExactWaits.Show(results[0])}. Client: {ExactWaits.Show(results[1])}", evidence);
+        }
+    }
+
+    // Reads each game's stop from its log. A game whose timer is past the other's stop and that has no result did not see it.
+    private async Task ExactStopsAsync(int id, JsonObject request, Peer[] peers, LogTail[] tails, JsonObject?[] results, DateTime deadline)
+    {
+        var looked = DateTime.UtcNow;
+        while (true)
+        {
+            for (var i = 0; i < 2; i++) results[i] ??= peers[i].NewEvent(tails[i], "exact_stopped", e => (int?)e["id"] == id);
+            if (results.All(r => r != null)) return;
+            if (Array.FindIndex(results, r => r != null) is var one and >= 0)
+            {
+                var other = await peers[1 - one].RequestAsync("exact report", "exact_report", new JsonObject { ["id"] = id }, ct);
+                if (ExactWaits.Missed(results[one]!, other))
+                    throw new CaseFailure($"Only the {peers[one].Role} stopped, and the {peers[1 - one].Role} went on to "
+                        + $"{other["clocks"]!.ToJsonString()}: {request.ToJsonString()}");
+            }
+            if (DateTime.UtcNow - looked > TimeSpan.FromSeconds(1))
+            {
+                looked = DateTime.UtcNow;
+                var pair = new[] { await host.SnapshotAsync(ct), await client.SnapshotAsync(ct) };
+                if (pair.Any(p => (bool?)p["desynced"] == true)) throw await DesyncFailureAsync(pair);
+                if (DateTime.UtcNow >= deadline)
+                    throw new CaseFailure("The games neither reached this nor gave up in time: " + request.ToJsonString(),
+                        new JsonObject { ["peers"] = Arr(pair) });
+            }
+            await Task.Delay(50, ct);
+        }
+    }
+
+    // Leaves no wait behind and the games paused. What fails here is only noted, as the wait's own failure says more.
+    private async Task<JsonNode> EndExactAsync(int id, Peer[] peers, JsonObject?[] results)
+    {
+        try
+        {
+            await client.RequestAsync("cancel exact", "exact_cancelled", new JsonObject { ["id"] = id }, ct, ExactCleanupSeconds);
+            await host.InvokeAsync("pause", ct);
+            for (var i = 0; i < 2; i++)
+                results[i] ??= (await peers[i].RequestAsync("exact report", "exact_report", new JsonObject { ["id"] = id }, ct))["result"] as JsonObject;
+            return Arr(await WaitPair(p => p.All(MultiplayerAcceptance.Paused), ExactCleanupSeconds));
+        }
+        catch (Exception e) when (e is CaseFailure or TimeoutException or InvalidOperationException)
+        {
+            return "The games could not be paused after the failed wait: " + e.Message;
+        }
+    }
+}
+
+/// <summary>Judges what the two games noted about a wait of <c>RunUntilExactAsync</c>.</summary>
+internal static class ExactWaits
+{
+    /// <summary>What the runner puts into every request itself.</summary>
+    public static readonly string[] Reserved = ["id", "until", "speed"];
+
+    /// <summary>Why a pair of results is no success; null when both games reached the condition and stopped alike.</summary>
+    public static string? Problem(JsonObject host, JsonObject client)
+    {
+        var differences = Acceptance.Differences((JsonObject)host["same"]!, (JsonObject)client["same"]!, "host", "client");
+        if (differences.Count > 0) return "The games did not stop alike (" + string.Join("; ", differences.Take(10)) + ")";
+        return (string?)host["same"]!["reason"] switch
+        {
+            "reached" => null,
+            "late" => $"This did not happen in {(long)host["same"]!["limit"]! - (int)host["same"]!["start"]!["ticks"]!} ticks",
+            "map gone" => "The map whose ticks count was gone before this happened",
+            "stood still" => "The map whose ticks count stood still in this wait",
+            "reloaded" => "The game was loaded again during this wait, and the new one doesn't know it",
+            "error" => "Waiting failed with " + ((string?)host["error"])?.Split('\n')[0].Trim(),
+            var other => $"The wait ended with an unknown reason, {other}",
+        };
+    }
+
+    /// <summary>
+    /// Whether a game did not see the stop of the other: its report has no result, and its timer, read in the same moment, is
+    /// past that stop.
+    /// </summary>
+    public static bool Missed(JsonObject stopped, JsonObject otherReport) =>
+        otherReport["result"] == null && (int)otherReport["timer"]! > (int)stopped["same"]!["stop"]!["timer"]!;
+
+    /// <summary>Which map's ticks in a later snapshot are not those of the stop; null when all are.</summary>
+    public static string? MovedOn(JsonObject result, JsonObject snapshot)
+    {
+        var clocks = (JsonObject)result["same"]!["stop"]!["clocks"]!;
+        foreach (var map in snapshot["maps"]!.AsArray())
+            if ((int?)clocks[$"map {map!["id"]}"] != (int?)map["ticks"])
+                return $"map {map["id"]} stopped at {clocks[$"map {map["id"]}"]?.ToJsonString() ?? "no tick"} and is at {map["ticks"]}";
+        return (int?)clocks["world"] != (int?)snapshot["world_ticks"]
+            ? $"the world stopped at {clocks["world"]} and is at {snapshot["world_ticks"]}" : null;
+    }
+
+    public static string Show(JsonObject? result) => result == null ? "no stop" : result["same"]!.ToJsonString();
+}
