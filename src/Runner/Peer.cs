@@ -15,7 +15,10 @@ internal sealed partial class Peer : IDisposable
     public const string Category = "Live tests";
     public const string Assembly = "LiveTests";
 
-    private static readonly HttpClient Http = new(new HttpClientHandler { UseProxy = false });
+    private static readonly HttpClient Http = new(new SocketsHttpHandler
+    {
+        UseProxy = false, ConnectCallback = (context, ct) => ConnectAsync(context.DnsEndPoint.Port, ct),
+    });
     private readonly Journal journal;
     private readonly JsonArray evidence;
     private Process? process;
@@ -37,7 +40,40 @@ internal sealed partial class Peer : IDisposable
     /// </summary>
     public bool Headless { get; init; }
 
+    // RIMAPI listens under this name, so requests keep it; ConnectAsync picks the address.
     private string BaseUrl => $"http://localhost:{ApiPort}";
+
+    /// <summary>
+    /// Connects to a game's API, on 127.0.0.1 first: a game on Windows listens only there, and Windows takes 2 seconds to
+    /// report that ::1, which .NET tries first for localhost, refused the connection. Elsewhere .NET's own listener binds
+    /// localhost to ::1 alone, so that is tried when 127.0.0.1 refuses.
+    /// </summary>
+    internal static async ValueTask<Stream> ConnectAsync(int port, CancellationToken ct)
+    {
+        try
+        {
+            return await ConnectAsync(IPAddress.Loopback, port, ct);
+        }
+        catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionRefused && Socket.OSSupportsIPv6)
+        {
+            return await ConnectAsync(IPAddress.IPv6Loopback, port, ct);
+        }
+    }
+
+    private static async Task<NetworkStream> ConnectAsync(IPAddress address, int port, CancellationToken ct)
+    {
+        var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        try
+        {
+            await socket.ConnectAsync(address, port, ct);
+            return new NetworkStream(socket, ownsSocket: true);
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
 
     public Peer(string role, string runDir, Journal journal, JsonArray evidence)
     {
