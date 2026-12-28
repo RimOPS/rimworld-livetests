@@ -88,18 +88,24 @@ public class RecoveryTests
         }
     }
 
-    private static JsonObject HostSnapshot(bool clientInSession) => new()
+    private const string
+        InTheGame = """{"connected":true,"entry_scene":false,"players":["client","host"]}""",
+        TimedOut = """{"connected":false,"entry_scene":false,"players":null}""",
+        Joining = """{"connected":false,"entry_scene":true,"players":[]}""";
+
+    private static JsonObject HostSnapshot(bool clientPlays) => new()
     {
         ["connected"] = true, ["accepting"] = true, ["reload_reconstructed"] = true, ["world_paused"] = true,
         ["maps"] = new JsonArray(new JsonObject { ["paused"] = true }),
-        ["players"] = clientInSession ? new JsonArray("client", "host") : new JsonArray("host"),
+        ["players"] = clientPlays ? new JsonArray("client", "host") : new JsonArray("host"),
     };
 
     /// <summary>
-    /// Runs the probe on a client that is in the session or not, as the runner does, and returns what the client's game was
-    /// asked to do and the report. No game was started, so the recovery always ends where it restarts the client's.
+    /// Runs the probe, as the runner does, on a client that reports <paramref name="snapshot"/>, or fails to when it is null,
+    /// and returns what the client's game was asked to do and the report. No game was started, so the recovery always ends
+    /// where it restarts the client's.
     /// </summary>
-    private static async Task<(List<string> Client, Report Report)> Recover(bool clientInSession)
+    private static async Task<(List<string> Client, Report Report)> Recover(string? snapshot, bool refusesToLeave = false)
     {
         var run = Path.Combine(Path.GetTempPath(), "livetest-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(run);
@@ -108,20 +114,19 @@ public class RecoveryTests
             var journal = new Journal(Path.Combine(run, "journal.json"), TextWriter.Null);
             using var host = new Peer("host", run, journal, []);
             using var client = new Peer("client", run, journal, []);
-            var inSession = clientInSession;
+            var plays = snapshot == InTheGame && !refusesToLeave;
             await using var hostGame = new FakeGame(host, action => action switch
             {
-                "snapshot" => ("snapshot", HostSnapshot(inSession)),
+                "snapshot" => ("snapshot", HostSnapshot(plays)),
                 "arm reload" => ("reload_armed", new JsonObject()),
                 _ => (action, new JsonObject()),
             });
             await using var clientGame = new FakeGame(client, action =>
             {
-                if (action == "snapshot")
-                    return ("snapshot", new JsonObject { ["connected"] = inSession, ["players"] = inSession ? new JsonArray("client", "host") : null });
-                // As the test mod does: a game without a session has nothing to disconnect.
-                if (action != "disconnect" || !inSession) return null;
-                inSession = false;
+                if (action == "snapshot") return snapshot == null ? null : ("snapshot", JsonNode.Parse(snapshot)!.AsObject());
+                // As the test mod does: only a game in a session has something to disconnect.
+                if (action != "disconnect" || !plays) return null;
+                plays = false;
                 return ("disconnected", new JsonObject());
             });
             var suite = new Probe(host, client);
@@ -142,18 +147,21 @@ public class RecoveryTests
 
     private const string Restarted = "Unexpected error: The client game was never started";
 
-    [Test]
-    public async Task AClientThatIsAlreadyDisconnectedIsRestartedWithoutADisconnect()
+    [TestCase(TimedOut, TestName = "AClientThatIsAlreadyDisconnectedIsRestartedWithoutADisconnect")]
+    [TestCase(Joining, TestName = "AClientStillJoiningFromTheMainMenuIsRestartedWithoutADisconnect")]
+    [TestCase(null, TestName = "AClientThatGivesNoSnapshotIsRestartedWithoutADisconnect")]
+    public async Task AClientThatCannotLeaveIsRestarted(string? snapshot)
     {
-        var (client, report) = await Recover(clientInSession: false);
+        var (client, report) = await Recover(snapshot);
         Assert.That(client, Is.EqualTo(new[] { "snapshot" }));
         Assert.That(report.Error, Is.EqualTo(Restarted));
     }
 
-    [Test]
-    public async Task AClientInTheSessionLeavesItBeforeItIsRestarted()
+    [TestCase(false, TestName = "AClientInTheGameLeavesItBeforeItIsRestarted")]
+    [TestCase(true, TestName = "AClientThatRefusesToLeaveIsRestartedAllTheSame")]
+    public async Task AClientInTheGameIsAskedToLeave(bool refuses)
     {
-        var (client, report) = await Recover(clientInSession: true);
+        var (client, report) = await Recover(InTheGame, refuses);
         Assert.That(client, Is.EqualTo(new[] { "snapshot", "disconnect" }));
         Assert.That(report.Error, Is.EqualTo(Restarted));
     }
@@ -161,7 +169,7 @@ public class RecoveryTests
     [Test]
     public async Task AFailedRecoveryStillReportsTheCasesThatRan()
     {
-        var (_, report) = await Recover(clientInSession: false);
+        var (_, report) = await Recover(TimedOut);
         Assert.That(report.Status, Is.EqualTo("FAIL"));
         Assert.That(report.Cases.Select(c => (c.Id, c.Status, c.Detail)),
             Is.EqualTo(new[] { ("REC01", "FAIL", "Peers did not converge"), ("REC02", "NOT RUN", null) }));

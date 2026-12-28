@@ -131,6 +131,7 @@ internal abstract partial class MultiplayerSuite(Peer hostPeer, Peer clientPeer,
     {
         await host.InvokeAsync("pause", ct);
         var before = await WaitPair(p => p.All(MultiplayerAcceptance.Paused), PauseGraceSeconds);
+        await client.EventAsync("disconnect", "disconnected", ct);
         return await WarmJoinFromAsync(before);
     }
 
@@ -153,15 +154,16 @@ internal abstract partial class MultiplayerSuite(Peer hostPeer, Peer clientPeer,
         if ((bool?)before[0]["sync_configs"] != true)
             throw new CaseFailure("The host does not sync its settings, so the client's own are never compared: connect with "
                 + "ConfigSync.Accept or ConfigSync.Decline first");
+        await client.EventAsync("disconnect", "disconnected", ct);
         return await WarmJoinFromAsync(before, clientConfigs ?? new Dictionary<string, string>(), answer);
     }
 
     /// <summary>
     /// Brings the client back into the host's game after a failed case, whatever state it was left in: desynced, apart
-    /// from the host without a desync, still in sync, or already disconnected, such as after a timeout. It is a warm
-    /// join, so the next case starts from a fresh join point at the current tick, with a new client game and the host's
-    /// game reloaded from it. A rejoin would instead replay every command since the last join point, which can desync
-    /// again.
+    /// from the host without a desync, still in sync, already disconnected, such as after a timeout, still joining, or no
+    /// longer answering. It is a warm join, so the next case starts from a fresh join point at the current tick, with a new
+    /// client game and the host's game reloaded from it. A rejoin would instead replay every command since the last join
+    /// point, which can desync again.
     /// </summary>
     protected async Task<JsonNode> ResyncClientAsync()
     {
@@ -169,15 +171,41 @@ internal abstract partial class MultiplayerSuite(Peer hostPeer, Peer clientPeer,
         JsonObject? hostSnapshot = null;
         await Until(async () => MultiplayerAcceptance.Paused(hostSnapshot = await host.SnapshotAsync(ct)), PauseGraceSeconds,
             "The host's game did not pause");
-        return await WarmJoinFromAsync([hostSnapshot!, await client.SnapshotAsync(ct)]);
+        return await WarmJoinFromAsync([hostSnapshot!, await LeaveOrStopAsync()]);
     }
 
+    /// <summary>
+    /// The client leaves the host's game as a player does, or, when it cannot, its game is stopped, which the warm join does
+    /// anyway. Stopping it at once also ends its connection: a game that hangs may keep that alive, and the host would go
+    /// on listing it. Returns the client's snapshot from before, or why it gave none.
+    /// </summary>
+    private async Task<JsonObject> LeaveOrStopAsync()
+    {
+        JsonObject? before = null;
+        try
+        {
+            before = await client.SnapshotAsync(ct);
+            // Without a session "players" is null, and there is nothing to leave. A client still joining from the main menu
+            // has one, but the action only runs in a game.
+            if (before["players"] != null && (bool?)before["entry_scene"] != true)
+            {
+                await client.EventAsync("disconnect", "disconnected", ct);
+                return before;
+            }
+        }
+        catch (Exception e) when (e is TimeoutException or InvalidOperationException)
+        {
+            Console.WriteLine($"The client cannot leave by itself, so its game is stopped: {e.Message}");
+            before ??= new JsonObject { ["no_snapshot"] = e.Message };
+        }
+        client.Stop(TimeSpan.FromSeconds(10));
+        return before;
+    }
+
+    // The rest of a warm join, once the client has left.
     private async Task<JsonNode> WarmJoinFromAsync(JsonObject[] before, IReadOnlyDictionary<string, string>? clientConfigs = null,
         ConfigSync answer = ConfigSync.Off)
     {
-        // A client that Multiplayer already disconnected has no session to leave, and the action refuses it. Without a
-        // session "players" is null; "connected" is also false while a client in a session loads.
-        if (before[1]["players"] != null) await client.EventAsync("disconnect", "disconnected", ct);
         await Until(async () => ((await host.SnapshotAsync(ct))["players"] as JsonArray)?.Count == 1, 60,
             "The host still lists the client after it disconnected");
         await host.EventAsync("arm reload", "reload_armed", ct);
