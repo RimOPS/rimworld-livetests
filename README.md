@@ -16,8 +16,8 @@ self-contained file per OS, with the mods under test inside.
 | Path | What it is |
 |---|---|
 | `src/Runner` | The runner: finds the game, stages mods, starts the games, runs a suite, writes the report |
-| `src/TestMod` | The test mod's generic actions: snapshot, time control, spawn, name, new map, caravan, name world object, view, select, right click, press, invoke, designate, inspect, state, GUI changes (gizmos, windows, inspect tabs), mod settings, save and load |
-| `modules/multiplayer` | Two games running [Multiplayer](https://github.com/rwmt/Multiplayer): hosting, joining, several colonies, the arbiter, config sync, session state, save/reload, rejoin and warm join through join points |
+| `src/TestMod` | The test mod's generic actions: snapshot, time control, spawn, name, new map, caravan, send caravan, name world object, incident, dialog, view, select, right click, press, invoke, designate, inspect, state, GUI changes (gizmos, windows, inspect tabs), mod settings, save and load |
+| `modules/multiplayer` | Two games running [Multiplayer](https://github.com/rwmt/Multiplayer): hosting, joining, several colonies, the Dialogs button, the arbiter, config sync, session state, save/reload, rejoin and warm join through join points |
 | `build/LiveTests.proj` | Builds a repo's runner and test mod, and its downloads (`Bundle`) |
 | `wrapper/livetests-wrapper.targets` | The wrapper a repo checks in |
 | `pins.json` | The mods every run loads: Harmony and RIMAPI |
@@ -129,6 +129,24 @@ A suite drives a game through the test mod's debug actions, `Live: <name>`, with
 commands; changes a player makes (press, invoke, designate, gui) run from the interface of one peer, so a missing
 sync patch changes only that peer's game.
 
+Each request has an ID, such as `client-12`, and the test mod writes it in `request` on every event the request causes. A
+synchronized command carries the ID to every game, which all write its event. `RequestAsync` returns only the event with
+its own ID, so both players can ask for the same action at once and each gets its own answer. A request whose event never
+comes fails with `No spawned event from client for request client-12 ('Live: colonist') in 15 s`, and with the requests
+that did get such an event. `Peer.EventAsync`, for an action without a request, takes the next event of its name, whoever
+caused it.
+
+A case pack's own actions and synchronized methods need nothing for this, as long as they report before they return. One
+that reports later, such as once a window was drawn, keeps `RequestId` from when it ran and gives it to `Emit`:
+
+```csharp
+pickRequest = RequestId;                                     // in the action
+Emit("road_picked", new { road = roadToPick }, pickRequest); // when the menu was drawn
+```
+
+`AskWhileCommandWaitsAsync` tests this in the harness itself. It holds back one game with `hold commands` until the other
+player's command and its own both wait there, so the other's event always comes first.
+
 RIMAPI lists and runs the actions (`/api/v1/dev/debug-actions`). Before it runs one it makes the debug menu's own
 check: an action declares the game states it needs (`allowedGameStates`), and one that needs a map
 (`PlayingOnMap`) is refused while the world shows. A refused or failing action fails the case with RIMAPI's message,
@@ -207,7 +225,8 @@ call a method. A tab is opened for a named thing on one game, as a player opens 
 method the tab calls rather than the tab itself, such as the health tab's overview for medical care; `draw` names
 it. Any call of that method counts, even one drawn for another thing or in another window, so a case must not rely
 on it being the named thing's. A game draws nothing while its window is covered or minimized, the session is locked or
-the display is off. The case is then BLOCKED, and its message names the game. A case pack's own action that waits to be
+the display is off. The case is then BLOCKED, and its message names the game. A headless game draws nothing at all, so
+mark such a case with `NeedsWindow` (see [Headless runs](#headless-runs)). A case pack's own action that waits to be
 drawn gets the same from `WaitDrawn`. A case that must put something back afterwards does so with `WithCleanup`, which
 keeps the case's own outcome when the cleanup fails too, as it does while nothing is drawn:
 
@@ -241,6 +260,31 @@ await client.RequestAsync("name world object", "world_object_named",
 await WaitState(new JsonObject { ["world_objects"] = new JsonArray("caravan", "site") });  // equal on both peers
 ```
 
+`send caravan` orders a named caravan to travel, from one game's interface as a player's right click on the world does, so
+Multiplayer has to turn the order into a command. The caravan goes to a `tile` by its ID, to a free `neighbour` (the tile
+next to it with the lowest ID that it can reach and that no world object is on), or `to` a named world object. There
+`pick` chooses an arrival action from the object's menu by its label key, as for `right click`; without it the caravan only
+goes to the object's tile. Dev mode's instant options are left out. The action fails with the reason when there is no path
+(the game itself would pick the nearest tile, or do nothing), when the caravan is another colony's, and when the option is
+not offered, with the options there are. Some options ask first, such as an attack on a neutral settlement: the event's
+`opened` then names the dialog, and the caravan leaves once it is confirmed.
+
+The snapshot's `caravans` report each named caravan's tile, whether it is `moving`, its `destination` and
+`arrival_action`, and count its `arrivals`, with where and with which action the last one was. The count stays when the
+caravan is gone, as after an attack, and survives a join point. With the multiplayer module, `WaitCaravanSentAsync` waits
+until both games have the order, and `RunUntilArrivedAsync` runs them until the caravan has arrived in both. Give a caravan
+that still travels a new order only once both games are paused: the order notes the `arrivals` of the game that asks, and an
+arrival that game has yet to run would count for the new order:
+
+```csharp
+await client.RequestAsync("name world object", "world_object_named",
+    new JsonObject { ["name"] = "base", ["def"] = "Settlement" }, ct);         // the settlement the case added last
+var sent = await SendCaravan(client, "caravan", "base", "AttackSettlement");   // SendCaravanToTile for a tile
+await WaitCaravanSentAsync(sent);
+await WaitState(new JsonObject { ["world_objects"] = new JsonArray("caravan") });  // the same order on both peers
+await RunUntilArrivedAsync(sent);                                              // the caravan has attacked, on both peers
+```
+
 `right click` builds the right-click menu of a game's selected pawns at a named thing, with vanilla's options and
 those mods add, and chooses one by the label key of its translation, so a case reads the same in every language. It
 can also open the menu and close it unchosen, which reports each option's key. Unlike a real click, the menu always
@@ -252,6 +296,71 @@ no option has fails with the options and keys there are:
 await Select(client, "cook");
 await OpenRightClickMenu(client, "meal");          // options and keys, nothing chosen
 await RightClick(client, "meal", "ConsumeThing");  // the cook eats the meal, on both peers
+```
+
+`incident` fires an incident, by its def's name, on a named caravan (`world_object`) or a `map`, by default the home
+map, as the dev menu does. It is a synchronized command of the player who asks, so fire it from the game whose colony owns
+the caravan or map. A named world object with an open map, such as an ambush, stands for that map. Without `check` the
+game's own conditions don't hold it back. With `check: true` the game is first asked whether the incident may happen now,
+and it only happens then. The event reports `allowed`, the game's answer, and `fired`, whether it happened. `points` gives
+a threat's size. `SolarFlare`, `Eclipse` and `Aurora` happen to a map only with Multiplayer; without it they belong to the
+whole world, which the action doesn't target. Two things to know about `check`:
+
+- a caravan that still stands on its home tile, as `caravan` leaves it, may not have a meeting, a demand or an ambush,
+  because that tile has a map already. Without `check` a meeting opens there, but its battle would use the home map;
+- a few incidents have an earliest day, such as day 60 for `ToxicFallout`, which a suite's new colony has not reached.
+
+`dialog` reports one game's open dialogs, the topmost first: the type, title and text, and each option with its text, its
+translation keys, whether it is disabled, and why. With `pick` it chooses an option of the topmost one by its key, as a
+click does, so a case reads the same in every language. Several keys can have the same text, such as "Attack": `keys`
+then lists them all, and `pick` takes the one the game uses, `CaravanMeeting_Attack`. The action knows dialogs with a
+text and options (`Dialog_NodeTree`), such as a meeting or an opened letter, and message boxes (`Dialog_MessageBox`). It
+doesn't wait for the second in which a new dialog takes no clicks. An unknown incident, target or option fails the
+action with the ones there are:
+
+```csharp
+var fired = await FireIncident(client, "CaravanMeeting", worldObject: "caravan");  // check: true asks first
+if ((bool?)fired["fired"] != true) throw new CaseFailure("No meeting: " + fired.ToJsonString());
+JsonArray? onHost = null;
+await Until(async () => (onHost = await OpenDialogs(host)).Count == 1
+    && JsonNode.DeepEquals(onHost, await OpenDialogs(client)), 15, "The two games' dialogs differ");
+// onHost[0]["options"]: […, {"text":"Move on","keys":["CaravanMeeting_MoveOn"],"disabled":false,"reason":null}]
+await PickInDialog(client, "CaravanMeeting_MoveOn");  // closes the dialog on both peers
+```
+
+The snapshot lists each game's open `windows` by type, the topmost last. These include the panes the game opens itself,
+such as `RimWorld.Planet.WorldInspectPane` once a meeting has jumped to the caravan, so look for the type you mean rather
+than for an empty list. It also lists the game's `letters`, the oldest first, each with its `def`, `label` and `target`:
+a named thing or world object by its name, any other as `<def>#<ID>`, and a place as `(32, 0, 83) on map 0` or
+`tile 1234`:
+
+```csharp
+await FireIncident(host, "ResourcePodCrash");
+await WaitPair(p => p.All(s => s["letters"]!.AsArray().Any(l => (string?)l!["def"] == "PositiveEvent")));
+```
+
+With the multiplayer module the snapshot's `dialogs_button` lists each group on that player's colonist bar, a map or a
+caravan, with what Multiplayer's Dialogs button under it offers: open sessions such as a caravan split. A group without
+options has no button, and a spectator has no groups. `dialogs_button` is null while the game is not playing, and with a
+Multiplayer that doesn't have the method the harness reads this from. `dialogs button` chooses one by its key, which
+brings back a window the player closed. A split, closed and opened again:
+
+```csharp
+const string split = "Multiplayer.Client.Persistent.CaravanSplittingProxy";
+bool Open(JsonObject snapshot) => snapshot["windows"]!.AsArray().Any(w => (string?)w == split);
+
+await client.RequestAsync("press", "pressed",
+    new JsonObject { ["world_object"] = "caravan", ["label_key"] = "CommandSplitCaravan" }, ct);
+await WaitPair(p => p.All(Open));  // Multiplayer opens it for both players
+await client.RequestAsync("view", "view_requested", new JsonObject(), ct);  // invoke needs a map in view
+await client.RequestAsync("invoke", "invoked", new JsonObject
+{
+    ["type"] = split, ["on"] = "window", ["method"] = "Close", ["args"] = new JsonArray("false"),
+}, ct);
+await WaitPair(p => !Open(p[1]));
+// p[1]["dialogs_button"]: [{"group":"map 0","map":0,"options":[]}, {"group":"caravan","map":-1,"options":
+//   [{"text":"Caravan splitting session","keys":["MpCaravanSplittingSession"],"disabled":false}]}]
+await OpenFromDialogsButton(client, "MpCaravanSplittingSession", worldObject: "caravan");
 ```
 
 `setting` sets or reads a mod's setting on one game, never synchronized: settings are each player's own. It sets a
@@ -350,6 +459,31 @@ await NoThreatsAsync();
 await TakeColonyAsync(client, "Colony B");
 ```
 
+In every suite, a game reports `main_menu` each time it gets back to the main menu. It does not when the game starts,
+but with the multiplayer module it does during a `rejoin`, which passes through the menu. A client can `join` from there:
+
+```csharp
+await client.EventAsync("disconnect", "main_menu", ct, 60);
+await client.InvokeAsync("join", ct);
+```
+
+A game can be asked for its state at any time, also while it leaves or loads a game. RimWorld does both on a second
+thread, which empties the maps and the world while the game still counts as playing. Until there is a whole game again,
+`snapshot` reports `game_tick` and `current_map` as -1, and `view`, `selected`, `letters` and `world` as null; with the
+multiplayer module also `connected` as false, and `maps`, `dialogs_button` and `world_paused` as null. `state` reports
+`tick` -1 and null for every group, `inspect` `tick` -1 and nothing else, `colonies` null for both parts, and
+`game report` `game_tick` -1 and null for `maps`. The same goes for a moment in which a running game generates a map on
+a second thread. `WaitPair`, `WaitState`, `WaitColoniesAsync` and `WaitSameGame` go on waiting then. A real error in an
+action, such as in a case pack's own snapshot field, still fails it. A case pack's field that reads the game must ask
+`GameReady` first, or it can fail in those moments:
+
+```csharp
+SnapshotFields.Add(snapshot => snapshot["my_total"] = GameReady ? Find.World.GetComponent<MyLedger>().Total : -1);
+```
+
+`AskWhileLeavingAsync` tests this in the harness itself: it asks the client at each of those moments, held on purpose,
+while it leaves, joins and rejoins. It needs a paused game, and leaves the client joined again.
+
 After a failed case, `ResyncClientAsync` brings the client back the same way, from whatever state the case left it in:
 desynced, apart from the host without a desync, or still in sync. It only needs the host's game paused. The next case
 then starts from a fresh join point, with a new client game and the host's game reloaded, so neither keeps what the
@@ -359,9 +493,10 @@ desync again.
 A suite defined with `arbiter: true` also runs Multiplayer's arbiter, a third game without a window. The host asks for it
 as a player's host does (`{"arbiter": true}` in the `host` request, which `Connect` sends), and the snapshot's
 `arbiter_command` holds the arguments Multiplayer would start it with. The runner starts it from those, with a profile,
-RIMAPI port, role (`arbiter`) and log of its own, waits until it plays, and then lets the client join. RimWorld 1.7 ignores
-the `-batchmode -nographics` Multiplayer passes and would open a window, so the runner adds `-headless`. The arbiter is
-stopped with the other games, and its log is checked for errors and added to the report like theirs:
+RIMAPI port, role (`arbiter`) and log of its own, waits until it plays, and then lets the client join. Multiplayer
+builds before RIMW-330 pass `-batchmode -nographics`, which RimWorld 1.7 ignores, and the arbiter would open a window, so
+the runner adds `-headless` for them. The arbiter is stopped with the other games, and its log is checked for errors and
+added to the report like theirs:
 
 ```csharp
 public static readonly SuiteDefinition Definition = Define("my-suite", "With the arbiter", [],
@@ -378,11 +513,11 @@ waits check it too: it must play, be caught up and agree on the fixture, and `Wa
 `Arbiter!.SnapshotAsync(ct)`. An arbiter that does not answer fails the wait at its time limit with `The arbiter stopped
 responding`, and one whose game ended fails it at once.
 
-The test mod lets labelled long events run without waiting for their loading window, but not in the arbiter: it has no
-window to draw, so such an event, a map's generation for example, freezes it in a player's game too. The wait then fails
-with `The arbiter is in the long event "GeneratingMap", its timer at 320 and the host's at 500`. A join point is such an
-event as well (`MpCreatingJoinPoint`), so with an arbiter `save reload`, `WarmJoinAsync` and `ResyncClientAsync` fail
-until Multiplayer no longer freezes there.
+The test mod lets labelled long events run without waiting for their loading window, but leaves the arbiter as it is in a
+player's game. It has no window to draw, so in Multiplayer builds before RIMW-330 such an event, a map's generation for
+example, freezes it. The wait then fails with `The arbiter is in the long event "GeneratingMap", its timer at 320 and the
+host's at 500`. A join point is such an event as well (`MpCreatingJoinPoint`), so with an arbiter `save reload`,
+`WarmJoinAsync` and `ResyncClientAsync` fail on those builds.
 
 `WaitSameGame` works without an arbiter too. It compares each game's `game report`: the tick, and each map's ID, tile,
 size, ticks and pawns, with their name, kind, faction, position and health. The game must be paused, since the reports
@@ -415,8 +550,8 @@ await RunPairUntil(p => p.All(v => (int?)v["game_tick"] >= start + 2500));
 // diverging frame (trace 12) on the client: RimWorld.Storyteller.Void StorytellerTick(), on the host: MyMod.Comp.Void Tick()
 ```
 
-`snapshot` reports each game's session, `inspect` the named things and the map's counts, and `state` the groups a case
-asks for: area cells around a named thing, work priorities, bills in order (load ID, suspended, repeat settings),
+`snapshot` reports each game's session, view, windows and letters, `inspect` the named things and the map's counts, and
+`state` the groups a case asks for: area cells around a named thing, work priorities, bills in order (load ID, suspended, repeat settings),
 designations, current jobs (def, load ID, targets, and the queued targets and counts that hold a bill job's
 ingredients), named world objects, and map, game or world components by full type name, saved through `Scribe`. With the
 multiplayer module, `WaitState` compares the groups on both peers and fails with the entries that differ, such as `bills.stove[0].suspended:
@@ -540,7 +675,7 @@ To update, change `LiveTestsHarnessCommit` and `LiveTestsHarnessVersion`, and co
 
 ```
 <executable> [--suite <name>[,<name>...]|all] [--game <path>] [--dlc all|none|Royalty,...] [--mod <dir>]...
-             [--client-config <mod>=<file>]... [--keep-open] [--port <n>]
+             [--client-config <mod>=<file>]... [--headless] [--keep-open] [--port <n>]
 <executable> cleanup
 ```
 
@@ -590,7 +725,38 @@ run stops those games and then deletes it, as after a runner that was killed whi
 cannot be deleted stays, with a warning, and does not change the result.
 
 Exit codes: 0 pass, 1 failure, 2 setup problem, 3 interrupted, 4 blocked (a case could not run on this machine, such
-as a GUI case with its game window covered).
+as a GUI case with its game window covered). A case BLOCKED before it ran, for a DLC that is not loaded or a window that a
+headless run does not have, does not change the exit code.
+
+### Headless runs
+
+`--headless` starts every game of the run without a window, also one that restarts or that a case starts later. It
+passes RimWorld 1.7's own `-headless`; the game ignores Unity's `-batchmode` and `-nographics`. The report's environment
+table and the dashboard say that the run was headless.
+
+- **Use it** on a computer without a monitor. Games with windows run very slowly there: on a Windows PC with none
+  attached they made 12 to 13 ticks per second instead of about 55, and cases timed out.
+- **Don't use it for speed.** On a Mac with an M4 it saved about 6 of 44 seconds at Superfast and nothing at normal
+  speed, and each game used more than twice the CPU time: a headless game does not wait between frames.
+- **It tests less.** A headless game draws no interface, so whatever a mod does while it draws does not happen, errors
+  included. Its screen has no size, so anything that depends on what the camera shows finds nothing in view,
+  and a mod that reads the colonist bar's entries hangs the game.
+
+A case that needs a drawn window, such as one that uses `gui`, `setting` with `window: true` or the camera's view, says
+so on its result:
+
+```csharp
+public override List<CaseResult> Cases { get; } =
+[
+    new("HT01", "Client changes the medical care in the health tab") { NeedsWindow = true },
+    new("HT02", "Client drafts the patient"),
+];
+```
+
+A headless run reports it BLOCKED with that reason, without running it, and goes on with the next case, so the run can
+still pass. Look at the number of BLOCKED cases before you rely on it. A later case that uses what it sets up needs the
+mark too. An unmarked case that waits for a game to draw is BLOCKED at that point and stops the suite, as for a covered
+window.
 
 ## Developing
 

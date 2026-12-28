@@ -215,6 +215,16 @@ internal abstract partial class MultiplayerSuite(Peer hostPeer, Peer clientPeer,
     }
 
     /// <summary>
+    /// Opens a window from the Dialogs button of one player's colonist bar: the button of a named caravan
+    /// (<paramref name="worldObject"/>) or of a map, by default the home map, and the option labelled with the
+    /// translation of a key; <paramref name="text"/> tells apart options of the same key.
+    /// </summary>
+    protected Task<JsonObject> OpenFromDialogsButton(Peer peer, string pick, string? worldObject = null, string? map = null,
+        string? text = null) =>
+        peer.RequestAsync("dialogs button", "dialogs_button",
+            new JsonObject { ["pick"] = pick, ["world_object"] = worldObject, ["map"] = map, ["text"] = text }, ct);
+
+    /// <summary>
     /// A join request. A game that restarts reads Multiplayer's tracing mode from its settings again, so every join
     /// asks for traces again.
     /// </summary>
@@ -242,6 +252,21 @@ internal abstract partial class MultiplayerSuite(Peer hostPeer, Peer clientPeer,
             await host.InvokeAsync("pause", ct);
         }
     }
+
+    /// <summary>
+    /// Waits until both games have the order that <paramref name="sent"/>, the answer of <see cref="SuiteBase.SendCaravan"/>
+    /// or <see cref="SuiteBase.SendCaravanToTile"/>, gave: the caravan is on its way there, or has arrived already.
+    /// </summary>
+    protected Task<JsonObject[]> WaitCaravanSentAsync(JsonObject sent) =>
+        WaitPair(p => p.All(v => MultiplayerAcceptance.CaravanSent(v, sent)));
+
+    /// <summary>
+    /// Runs the game until the caravan of <paramref name="sent"/> has arrived in both games, then pauses. An arrival counts
+    /// even when the caravan is gone after it, as after an attack; the snapshot's <c>caravans</c> say where it arrived and
+    /// with which arrival action.
+    /// </summary>
+    protected Task<JsonObject[]> RunUntilArrivedAsync(JsonObject sent, int timeoutSeconds = 300, string? speed = "Ultrafast") =>
+        RunPairUntil(p => p.All(v => MultiplayerAcceptance.CaravanArrived(v, sent)), timeoutSeconds, speed);
 
     /// <summary>
     /// Waits until both peers are playing, caught up, not desynced and agree on the fixture, and the condition holds.
@@ -417,7 +442,10 @@ internal abstract partial class MultiplayerSuite(Peer hostPeer, Peer clientPeer,
             if (differences.Count == 0 && Arbiter != null)
                 differences = await ArbiterDifferencesAsync("state", "state", request, pair[0], deadline);
             string last;
-            if (differences.Count > 0)
+            // A game that is leaving or loading has no state, and two of them are not equal.
+            if (pair.Any(p => (int?)p["tick"] == -1))
+                last = "a game had no state to report";
+            else if (differences.Count > 0)
                 last = "peers differ: " + string.Join("; ", differences.Take(10));
             else if (condition == null || condition(pair[0]))
                 return pair;
@@ -448,6 +476,15 @@ internal static class MultiplayerAcceptance
         (bool?)snapshot["world_paused"] == true && snapshot["maps"] is JsonArray maps
         && maps.All(m => (bool?)m?["paused"] == true);
 
+    /// <summary>Whether a game's caravan has the order it was sent with: it travels there, or has arrived since.</summary>
+    public static bool CaravanSent(JsonObject snapshot, JsonObject sent) => CaravanArrived(snapshot, sent)
+        || snapshot["caravans"]?[(string)sent["caravan"]!] is { } caravan && (bool?)caravan["moving"] == true
+        && (int?)caravan["destination"] == (int?)sent["tile"] && caravan["arrival_action"] == null == (sent["picked"] == null);
+
+    /// <summary>Whether a game's caravan has arrived since it was sent, whether or not it still exists.</summary>
+    public static bool CaravanArrived(JsonObject snapshot, JsonObject sent) =>
+        (int?)snapshot["caravans"]?[(string)sent["caravan"]!]?["arrivals"] > (int?)sent["arrivals"];
+
     public static bool FixturesEqual(JsonObject a, JsonObject b, IEnumerable<string> keys) =>
         keys.All(k => JsonNode.DeepEquals(a[k], b[k]));
 
@@ -467,6 +504,17 @@ internal static class MultiplayerAcceptance
             throw new CaseFailure("The arbiter must be playing: " + Acceptance.Show(pair));
         if (!FixturesEqual(pair[0], pair[1], fixtureKeys))
             throw new CaseFailure("Peer fixtures differ: " + Acceptance.Show(pair));
+    }
+
+    /// <summary>
+    /// The entries in which two game reports differ. A game that is leaving or loading has none, and two of them are not
+    /// equal: then the games without one are named instead.
+    /// </summary>
+    public static List<string> GameDifferences(JsonObject a, JsonObject b, string roleA, string roleB)
+    {
+        var without = new[] { (Report: a, Role: roleA), (Report: b, Role: roleB) }
+            .Where(g => (int?)g.Report["game_tick"] == -1).Select(g => $"the {g.Role} had no game to report").ToList();
+        return without.Count > 0 ? without : Acceptance.Differences(a, b, roleA, roleB);
     }
 
     /// <summary>

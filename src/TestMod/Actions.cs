@@ -15,6 +15,8 @@ public sealed class LiveTestMod : Mod
         Actions.Register();
         LongEventDisplayPatch.Apply();
         ActionScanPatch.Apply();
+        RequestIdPatch.Apply();
+        MainMenuEvent.Apply();
         StartingGameSetup.Apply();
         Log.Message("[LIVE] registered");
     }
@@ -38,6 +40,7 @@ public static partial class Actions
 
     internal static void Register()
     {
+        CountCaravanArrivals();
         RegisterModules();
         RegisterCasePack();
     }
@@ -51,25 +54,53 @@ public static partial class Actions
         if (!condition) throw new InvalidOperationException(message);
     }
 
-    private static void Emit(string phase, object data) =>
-        Log.Message("[LIVE] " + JsonSerializer.Serialize(new { phase, peer = Environment.GetEnvironmentVariable("LIVETEST_ROLE"), data }));
+    /// <summary>
+    /// Writes an event to this game's log. It names the request it answers (see <see cref="RequestId"/>), as a request
+    /// only takes the event that names it. An action that reports later, such as once a window was drawn, keeps the
+    /// RequestId it ran with and gives it as <paramref name="request"/>.
+    /// </summary>
+    private static void Emit(string phase, object data, string request = null)
+    {
+        request ??= RequestId;
+        var peer = Environment.GetEnvironmentVariable("LIVETEST_ROLE");
+        Log.Message("[LIVE] " + (request == null
+            ? JsonSerializer.Serialize(new { phase, peer, data })
+            : JsonSerializer.Serialize(new { phase, peer, request, data })));
+    }
 
     internal static void EmitStartingGame(object world) => Emit("starting_game", world);
 
+    internal static void ReportMainMenu() => Emit("main_menu", new { });
+
+    /// <summary>
+    /// Whether there is a game to read. While RimWorld leaves or loads one, Current.Game, the maps and the world can be
+    /// null, empty or half-made, each at another moment, and another thread changes them. A read-only action then reports
+    /// that it has no value (-1 or null) and reads none of them.
+    /// </summary>
+    internal static bool GameReady =>
+        Current.ProgramState == ProgramState.Playing && !LongEvents.ChangeTheGame && Current.Game != null;
+
+    /// <summary>
+    /// This game's state, at any time: without a game to read (see <see cref="GameReady"/>) a tick or an ID is -1 and any
+    /// other value of the game null.
+    /// </summary>
     [DebugAction(Category, "Live: snapshot", allowedGameStates = AllowedGameStates.Invalid)]
     public static void Snapshot()
     {
         var snapshot = new Dictionary<string, object>
         {
             ["entry_scene"] = GenScene.InEntryScene,
-            ["game_tick"] = Current.ProgramState != ProgramState.Playing ? -1 : Find.TickManager.TicksGame,
-            ["current_map"] = Current.Game == null ? -1 : Find.CurrentMap?.uniqueID ?? -1,
+            ["game_tick"] = GameReady ? Find.TickManager.TicksGame : -1,
+            ["current_map"] = GameReady ? Find.CurrentMap?.uniqueID ?? -1 : -1,
             // A long event runs or waits: the game is still loading, as it is until a -quicktest start and the events
             // mods queue behind it (Multiplayer's startup among them) are done.
             ["loading"] = LongEventHandler.AnyEventNowOrWaiting,
             ["view"] = ViewKind(),
             ["dlc"] = ActiveDlc(),
             ["selected"] = Selected(),
+            ["windows"] = OpenWindows(),
+            ["letters"] = GameReady ? Letters() : null,
+            ["caravans"] = CaravanOrders(),
         };
         foreach (var add in SnapshotFields) add(snapshot);
         Emit("snapshot", snapshot);

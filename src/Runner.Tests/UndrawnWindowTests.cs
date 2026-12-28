@@ -78,7 +78,11 @@ public class UndrawnWindowTests
                 var name = context.Request.QueryString["id"]!["Live: ".Length..];
                 invoked.Add(name);
                 if (answers.TryGetValue(name, out var logged))
+                {
+                    // Like the test mod, the event names the request it answers.
+                    logged["request"] = (string?)JsonNode.Parse(File.ReadAllText(client.RequestPath))!["id"];
                     File.AppendAllText(client.LogPath, "01:00:00 INFO [LIVE] " + logged.ToJsonString() + "\n");
+                }
                 answer = new JsonObject { ["success"] = !refused.Contains(name) };
             }
             var body = Encoding.UTF8.GetBytes(answer.ToJsonString());
@@ -125,9 +129,9 @@ public class UndrawnWindowTests
     }
 
     // It drew, the request never started, or the game says why: each stays a failure with what is known.
-    [TestCase(40, true, null, "No fresh settings_used event from client")]
+    [TestCase(40, true, null, "No settings_used event from client for request client-1")]
     [TestCase(40, true, null, "\"next\":\"Fast mode\"")]
-    [TestCase(0, false, null, "No fresh settings_used event from client")]
+    [TestCase(0, false, null, "No settings_used event from client for request client-1")]
     [TestCase(0, true, "the window broke", "the window broke")]
     public void ATimeoutWithoutProofOfZeroDrawsFails(int events, bool waiting, string? error, string expected)
     {
@@ -141,7 +145,7 @@ public class UndrawnWindowTests
     {
         refused.Add("give up settings");
         var e = Assert.ThrowsAsync<CaseFailure>(() => new SettingsSuite(client).Use());
-        Assert.That(e!.Message, Does.Contain("No fresh settings_used event from client; then 'give up settings' failed"));
+        Assert.That(e!.Message, Does.Match("No settings_used event from client for request client-1 .*; then 'give up settings' failed"));
     }
 
     [Test]

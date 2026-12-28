@@ -69,7 +69,7 @@ public static partial class Actions
     {
         var neighbours = new List<PlanetTile>();
         Find.WorldGrid.GetTileNeighbors(home, neighbours);
-        var tile = FreeTile.Pick(neighbours.Select(t => (t.tileId, NotFree(t))), home.tileId, out var refusal);
+        var tile = FreeTile.Pick(neighbours.Select(t => (t.tileId, NotFree(t))), $"the home tile {home.tileId}", out var refusal);
         Require(tile >= 0, refusal);
         return neighbours.First(t => t.tileId == tile);
     }
@@ -93,7 +93,7 @@ public static partial class Actions
     private static Map MapByName(string name)
     {
         if (name == null) return Find.Maps.First();
-        Require(Named.maps.TryGetValue(name, out var id), $"No map named {name}");
+        Require(Named.maps.TryGetValue(name, out var id), $"No map named {name}; the named ones are: {LabelledOptions.Names(Named.maps.Keys)}");
         var map = Find.Maps.FirstOrDefault(m => m.uniqueID == id);
         Require(map != null, $"The map named {name} is gone");
         return map;

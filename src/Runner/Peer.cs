@@ -30,6 +30,13 @@ internal sealed partial class Peer : IDisposable
     public string RequestPath => Path.Combine(Profile, "request.json");
     public string Profile { get; }
     public int ApiPort { get; }
+
+    /// <summary>
+    /// Whether the run starts its games without windows (--headless): the game then never runs OnGUI. False for
+    /// Multiplayer's arbiter in a run with windows, which gets -headless among its own arguments.
+    /// </summary>
+    public bool Headless { get; init; }
+
     private string BaseUrl => $"http://localhost:{ApiPort}";
 
     public Peer(string role, string runDir, Journal journal, JsonArray evidence)
@@ -123,18 +130,28 @@ internal sealed partial class Peer : IDisposable
         await WaitReadyAsync(gameArgs.Contains("-quicktest"), TimeSpan.FromMinutes(6), ct);
     }
 
+    /// <summary>
+    /// The arguments of every start of this game, a restart's too: the runner's own, then <paramref name="gameArgs"/>, then
+    /// -headless in a headless run, once.
+    /// </summary>
+    internal string[] Arguments(string username, string[] gameArgs) =>
+    [
+        // Current 1.7 builds ignore -logFile and log to stdout, so stdout becomes the log; older builds write here.
+        // -NoFileLog keeps the .NET builds from also rotating and writing the player's own Logs/Player.log.
+        "-savedatafolder=" + Profile, "-logFile", Path.ChangeExtension(LogPath, ".engine.log"), "-NoFileLog",
+        "-username=" + username,
+        .. gameArgs,
+        // RimWorld 1.7's own argument. It ignores Unity's -batchmode and -nographics.
+        .. Headless && !gameArgs.Contains(HeadlessArgument, StringComparer.OrdinalIgnoreCase) ? new[] { HeadlessArgument } : []
+    ];
+
+    internal const string HeadlessArgument = "-headless";
+
     private void Launch(GameInstall game, string runDir, string username, string[] gameArgs,
         IReadOnlyDictionary<string, string> environment, bool append)
     {
         launched = (game, runDir, username, gameArgs);
-        // Current 1.7 builds ignore -logFile and log to stdout, so stdout becomes the log; older builds write here.
-        // -NoFileLog keeps the .NET builds from also rotating and writing the player's own Logs/Player.log.
-        string[] args =
-        [
-            "-savedatafolder=" + Profile, "-logFile", Path.ChangeExtension(LogPath, ".engine.log"), "-NoFileLog",
-            "-username=" + username,
-            .. gameArgs
-        ];
+        var args = Arguments(username, gameArgs);
         File.WriteAllText(Path.Combine(runDir, "steam_appid.txt"), GameInstall.SteamAppId);
         ProcessStartInfo info;
         if (OperatingSystem.IsWindows())
@@ -374,23 +391,38 @@ internal sealed partial class Peer : IDisposable
         return $"HTTP {(int)status}{code}: {(errors.Length > 0 ? errors : body?.ToJsonString() ?? "no answer")}";
     }
 
-    /// <summary>Invokes an action and waits for the first new [LIVE] event with the given phase.</summary>
-    public async Task<JsonObject> EventAsync(string action, string phase, CancellationToken ct, int timeoutSeconds = 15)
+    /// <summary>
+    /// Invokes an action and waits for the first new [LIVE] event with the given phase, whoever caused it: for an event of
+    /// this game alone, or one that no request asks for, such as at the main menu. An action that sends a synchronized
+    /// command needs <see cref="RequestAsync"/>, as the other player's command writes the same event in this game.
+    /// </summary>
+    public Task<JsonObject> EventAsync(string action, string phase, CancellationToken ct, int timeoutSeconds = 15) =>
+        EventAsync(action, phase, null, ct, timeoutSeconds);
+
+    private async Task<JsonObject> EventAsync(string action, string phase, string? requestId, CancellationToken ct, int timeoutSeconds)
     {
         var tail = new LogTail(LogPath);
         await InvokeAsync(action, ct);
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(timeoutSeconds);
+        var others = new List<string>();
         while (true)
         {
             foreach (var line in tail.ReadNewLines())
             {
                 var value = ParseEvent(line);
                 if (value == null || (string?)value["phase"] != phase) continue;
+                if (requestId != null && (string?)value["request"] != requestId)
+                {
+                    others.Add((string?)value["request"] ?? "no request");
+                    continue;
+                }
                 evidence.Add((JsonNode)new JsonObject { ["peer"] = Role, ["event"] = value.DeepClone() });
                 return value["data"]!.AsObject();
             }
             if (DateTime.UtcNow >= deadline)
-                throw new TimeoutException($"No fresh {phase} event from {Role}");
+                throw new TimeoutException(requestId == null ? $"No fresh {phase} event from {Role}"
+                    : $"No {phase} event from {Role} for request {requestId} ('Live: {action}') in {timeoutSeconds} s"
+                        + (others.Count == 0 ? "" : $"; it wrote {phase} for: {string.Join(", ", others)}"));
             await Task.Delay(100, ct);
         }
     }
@@ -417,11 +449,18 @@ internal sealed partial class Peer : IDisposable
         }
     }
 
-    /// <summary>Invokes one of the generic actions with its request, and waits for its event.</summary>
+    private int requests;
+
+    /// <summary>
+    /// Invokes an action with its request, and waits for the event of this request: the test mod writes the request's ID,
+    /// such as "client-12", on every event the request causes. Another event with the same phase is left alone, such as
+    /// the one that the other player's command writes in this game.
+    /// </summary>
     public Task<JsonObject> RequestAsync(string action, string phase, JsonObject request, CancellationToken ct, int timeoutSeconds = 15)
     {
-        File.WriteAllText(RequestPath, request.ToJsonString());
-        return EventAsync(action, phase, ct, timeoutSeconds);
+        var id = $"{Role}-{++requests}";
+        File.WriteAllText(RequestPath, new JsonObject { ["id"] = id, ["request"] = request.DeepClone() }.ToJsonString());
+        return EventAsync(action, phase, id, ct, timeoutSeconds);
     }
 
     private const string EventMarker = "[LIVE] ";
