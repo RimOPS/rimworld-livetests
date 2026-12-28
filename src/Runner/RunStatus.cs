@@ -99,6 +99,9 @@ internal sealed class RunStatus
         }
     }
 
+    /// <summary>
+    /// A suite's cases, in place of those it had: first the ones listed at the start of the run, then the ones that run.
+    /// </summary>
     public void SetCases(string suite, IReadOnlyList<CaseResult> list)
     {
         lock (gate)
