@@ -201,6 +201,8 @@ internal sealed class Run(Options options, string workDir, Journal journal)
     public async Task<int> ExecuteAsync(CancellationToken ct)
     {
         var started = Stopwatch.StartNew();
+        // First, so that finding and downloading mods does not use up the time either.
+        IdleTimer.Reset(Console.Out);
         var manifest = Manifest.Embedded;
         var game = GameInstall.Locate(options.Game);
         var dlc = options.SelectDlc(game.Dlc)
