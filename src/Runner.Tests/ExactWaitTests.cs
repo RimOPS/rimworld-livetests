@@ -131,10 +131,12 @@ public class ExactWaitTests
     public void Only_a_game_past_the_stop_without_a_result_missed_it()
     {
         JsonObject Report(int timer, JsonObject? result) => new() { ["timer"] = timer, ["result"] = result };
-        Assert.That(ExactWaits.Missed(Result(), Report(21, null)), Is.False);
-        Assert.That(ExactWaits.Missed(Result(), Report(22, null)), Is.True);
+        Assert.That(ExactWaits.Missed(Result(), Report(21, null), desynced: false), Is.False);
+        Assert.That(ExactWaits.Missed(Result(), Report(22, null), desynced: false), Is.True);
+        // A desynced game may stand still before it gets there.
+        Assert.That(ExactWaits.Missed(Result(), Report(21, null), desynced: true), Is.True);
         // It stopped, and only its log line has not been read yet.
-        Assert.That(ExactWaits.Missed(Result(), Report(500, Result())), Is.False);
+        Assert.That(ExactWaits.Missed(Result(), Report(500, Result()), desynced: true), Is.False);
     }
 
     [Test]

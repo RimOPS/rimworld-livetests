@@ -26,8 +26,9 @@ internal sealed class ExactPauseSuite(Peer hostPeer, Peer clientPeer, Cancellati
     /// <summary>How long a wait that fails may take, far more than it needs and far less than its limit of 180 s.</summary>
     private const int FailSeconds = 30;
 
-    // The fewest and the most ticks a map has in one step. Superfast has 12 on a map where nothing happens. A clock that
-    // starts without a rest of the step before has one tick more in its first step, so a stop can come that much later too.
+    // The fewest and the most ticks a map has in one step. Superfast has 12 on a map where nothing happens. The first
+    // step can differ: one tick more on a clock that has never run, and as little as one tick after a slower speed, whose last
+    // tick it still has to pay for. So 100 ticks are about 100 steps at Normal, 9 to 18 at Superfast and 7 or 8 at Ultrafast.
     private static readonly Dictionary<string, (int Fewest, int Most)> Steps = new()
     {
         ["Normal"] = (1, 1), ["Superfast"] = (6, 12), ["Ultrafast"] = (15, 15),
@@ -97,7 +98,7 @@ internal sealed class ExactPauseSuite(Peer hostPeer, Peer clientPeer, Cancellati
             throw new CaseFailure($"The games did not stop at the end of the step at {speed}", stopped);
         // How many steps it took shows that the games really ran at this speed.
         var steps = (int)hit["timer"]! - (int)stopped["start"]!["timer"]! + 1;
-        if (steps < (count - 1) / most || steps > count / fewest + 1)
+        if (steps < (count - 1 + most - 1) / most || steps > (count + fewest - 1) / fewest + 1)
             throw new CaseFailure($"{count} ticks took {steps} steps, which is not {speed}", stopped);
         return stopped;
     }
