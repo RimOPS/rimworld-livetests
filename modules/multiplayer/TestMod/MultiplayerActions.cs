@@ -58,6 +58,7 @@ public static partial class Actions
         RegisterRequestIds();
         RegisterDesyncs();
         RegisterTimeSpeeds();
+        RegisterTrades();
     }
 
     // The request of an action the runner may also invoke without one: a request file left by another action is not

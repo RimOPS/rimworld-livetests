@@ -300,6 +300,38 @@ internal abstract partial class MultiplayerSuite(Peer hostPeer, Peer clientPeer,
         RunPairUntil(p => p.All(v => MultiplayerAcceptance.CaravanArrived(v, sent)), timeoutSeconds, speed);
 
     /// <summary>
+    /// Orders a trade (see <see cref="SuiteBase.OrderTrade"/>) and runs the game until the colonist is there and the trade
+    /// is open in both games, then pauses. An open trade holds its map's time anyway.
+    /// </summary>
+    protected async Task<JsonObject[]> OpenTradeAsync(Peer peer, string negotiator, string trader, string? console = null,
+        int timeoutSeconds = 300, string? speed = "Superfast")
+    {
+        await OrderTrade(peer, negotiator, trader, console);
+        return await RunPairUntil(p => p.All(v => MultiplayerAcceptance.Trade(v, trader) != null), timeoutSeconds, speed);
+    }
+
+    /// <summary>
+    /// Sets counts in an open trade (see <see cref="SuiteBase.SetTradeCounts"/>) and waits until both games show them, as
+    /// Multiplayer sends them a moment later.
+    /// </summary>
+    protected async Task<JsonObject[]> SetTradeCountsAsync(Peer peer, string trader, params (string Def, int Count)[] counts)
+    {
+        await SetTradeCounts(peer, trader, counts);
+        return await WaitPair(p => p.All(v => MultiplayerAcceptance.TradeHasCounts(v, trader, counts)));
+    }
+
+    /// <summary>
+    /// Accepts an open trade (see <see cref="SuiteBase.AcceptTrade"/>), waits until it is closed in both games, and returns
+    /// the answer. What a ship sold is then still in a drop pod.
+    /// </summary>
+    protected async Task<JsonObject> AcceptTradeAsync(Peer peer, string trader)
+    {
+        var accepted = await AcceptTrade(peer, trader);
+        await WaitPair(p => p.All(v => v["trades"] is JsonArray && MultiplayerAcceptance.Trade(v, trader) == null));
+        return accepted;
+    }
+
+    /// <summary>
     /// Waits until both peers are playing, caught up, not desynced and agree on the fixture, and the condition holds.
     /// A desync fails at once: see <see cref="DesyncFailureAsync"/>. So does a map whose clock stopped, when the wait
     /// expects the game to run and passes a <paramref name="clock"/>: see <see cref="ClockWatch"/>.
@@ -515,6 +547,14 @@ internal static class MultiplayerAcceptance
     /// <summary>Whether a game's caravan has arrived since it was sent, whether or not it still exists.</summary>
     public static bool CaravanArrived(JsonObject snapshot, JsonObject sent) =>
         (int?)snapshot["caravans"]?[(string)sent["caravan"]!]?["arrivals"] > (int?)sent["arrivals"];
+
+    /// <summary>The open trade with a named trader in a game's snapshot; null when it has none.</summary>
+    public static JsonObject? Trade(JsonObject snapshot, string trader) =>
+        (snapshot["trades"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(t => (string?)t["trader"] == trader);
+
+    /// <summary>Whether the open trade with a named trader is set to these counts; one of 0 is not listed.</summary>
+    public static bool TradeHasCounts(JsonObject snapshot, string trader, IEnumerable<(string Def, int Count)> counts) =>
+        Trade(snapshot, trader)?["counts"] is JsonObject set && counts.All(c => ((int?)set[c.Def] ?? 0) == c.Count);
 
     public static bool FixturesEqual(JsonObject a, JsonObject b, IEnumerable<string> keys) =>
         keys.All(k => JsonNode.DeepEquals(a[k], b[k]));
