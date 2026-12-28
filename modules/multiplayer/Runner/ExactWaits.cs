@@ -84,9 +84,9 @@ internal abstract partial class MultiplayerSuite
             if (Array.FindIndex(results, r => r != null) is var one and >= 0)
             {
                 var other = await peers[1 - one].RequestAsync("exact report", "exact_report", new JsonObject { ["id"] = id }, ct);
-                if (ExactWaits.Missed(results[one]!, other, desynced))
+                if (ExactWaits.Missed(results[one]!, other))
                     throw new CaseFailure($"Only the {peers[one].Role} stopped, and the {peers[1 - one].Role} went on to "
-                        + $"{other["clocks"]!.ToJsonString()}: {request.ToJsonString()}");
+                        + $"{other["clocks"]!.ToJsonString()}{(desynced ? ", and the games have desynced" : "")}: {request.ToJsonString()}");
             }
             if (desynced) throw await DesyncFailureAsync(pair!);
             if (pair != null && DateTime.UtcNow >= deadline)
@@ -139,10 +139,10 @@ internal static class ExactWaits
 
     /// <summary>
     /// Whether a game did not see the stop of the other: its report has no result, and its timer, read in the same moment, is
-    /// past that stop. A game that desynced may never get that far.
+    /// past that stop. A desynced game goes on too, and a desync that comes from the missed stop is only found after it.
     /// </summary>
-    public static bool Missed(JsonObject stopped, JsonObject otherReport, bool desynced) =>
-        otherReport["result"] == null && (desynced || (int)otherReport["timer"]! > (int)stopped["same"]!["stop"]!["timer"]!);
+    public static bool Missed(JsonObject stopped, JsonObject otherReport) =>
+        otherReport["result"] == null && (int)otherReport["timer"]! > (int)stopped["same"]!["stop"]!["timer"]!;
 
     /// <summary>Which map's ticks in a later snapshot are not those of the stop; null when all are.</summary>
     public static string? MovedOn(JsonObject result, JsonObject snapshot)
