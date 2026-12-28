@@ -147,10 +147,22 @@ internal sealed partial class Peer : IDisposable
 
     internal const string HeadlessArgument = "-headless";
 
+    /// <summary>The .NET setting for garbage collections in the background: 0 turns them off.</summary>
+    internal const string BackgroundGcVariable = "DOTNET_gcConcurrent";
+
+    /// <summary>The value the tester set for <see cref="BackgroundGcVariable"/>, or null.</summary>
+    internal static string? TestersBackgroundGc => Environment.GetEnvironmentVariable(BackgroundGcVariable);
+
+    /// <summary>What a headless game gets for <see cref="BackgroundGcVariable"/> unless its launch sets it.</summary>
+    internal static string HeadlessBackgroundGc => TestersBackgroundGc ?? "0";
+
     private void Launch(GameInstall game, string runDir, string username, string[] gameArgs,
         IReadOnlyDictionary<string, string> environment, bool append)
     {
         launched = (game, runDir, username, gameArgs);
+        launchEnvironment = environment;
+        logStart = append && File.Exists(LogPath) ? new FileInfo(LogPath).Length : 0;
+        startLog = new LogTail(LogPath, logStart);
         var args = Arguments(username, gameArgs);
         File.WriteAllText(Path.Combine(runDir, "steam_appid.txt"), GameInstall.SteamAppId);
         ProcessStartInfo info;
@@ -180,6 +192,9 @@ internal sealed partial class Peer : IDisposable
         info.Environment["SteamAppId"] = GameInstall.SteamAppId;
         info.Environment["LIVETEST_REQUEST"] = RequestPath;
         info.Environment["LIVETEST_ROLE"] = Role;
+        // A headless game runs background collections while it loads its mods, and one of them at the wrong moment can break
+        // the start (IsBrokenStart).
+        if (Headless) info.Environment[BackgroundGcVariable] = HeadlessBackgroundGc;
         foreach (var (name, value) in environment) info.Environment[name] = value;
         process = new Process { StartInfo = info };
         if (logWriter != null)
@@ -198,6 +213,47 @@ internal sealed partial class Peer : IDisposable
         processEntry = new JournalEntry(EntryKind.Process, game.Executable, Target: Profile, Pid: process.Id,
             StartTicks: Processes.StartTicks(process));
         journal.Add(processEntry);
+    }
+
+    /// <summary>How often a game is started in all when every start is broken.</summary>
+    internal const int MaxStarts = 3;
+
+    private readonly List<string> brokenLogs = [];
+    private IReadOnlyDictionary<string, string> launchEnvironment = new Dictionary<string, string>();
+
+    // Where this start's lines begin in the log, and what it has logged until the game is ready.
+    private long logStart;
+    private LogTail? startLog;
+
+    /// <summary>The logs of this game's broken starts, each set aside when the game was started again.</summary>
+    public IReadOnlyList<string> BrokenLogs => brokenLogs;
+
+    /// <summary>
+    /// Whether a log line says that the game's .NET runtime could not add the fields its mods ask for. RimWorld 1.7 adds
+    /// them while it loads the mods, and its runtime refuses when a garbage collection runs in the background at that
+    /// moment, or when an object of such a class exists already. The mods then log errors and desync for as long as the
+    /// game runs. Any other reason for a failed batch is a mod's own error, which every start repeats.
+    /// </summary>
+    internal static bool IsBrokenStart(string line) =>
+        line.Contains("Field injection: batch failed permanently") && line.Contains("the GC in use can't migrate instances");
+
+    /// <summary>
+    /// Starts a game again whose start was broken, with the same arguments and environment. The broken start's lines go
+    /// from the log into a file of their own, so that no check takes them for the new game's.
+    /// </summary>
+    private void StartAgain()
+    {
+        var (game, runDir, username, gameArgs) = launched!.Value;
+        Stop(TimeSpan.FromSeconds(10));
+        var aside = Path.ChangeExtension(LogPath, $".broken-{brokenLogs.Count + 1}.log");
+        using (var log = new FileStream(LogPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+        {
+            log.Seek(logStart, SeekOrigin.Begin);
+            using (var copy = File.Create(aside)) log.CopyTo(copy);
+            log.SetLength(logStart);
+        }
+        brokenLogs.Add(aside);
+        Launch(game, runDir, username, gameArgs, launchEnvironment, append: true);
     }
 
     private StreamWriter? logWriter;
@@ -253,43 +309,46 @@ internal sealed partial class Peer : IDisposable
 
     public bool HasExited => process?.HasExited ?? true;
 
+    /// <summary>
+    /// Waits until the game answers, and plays if <paramref name="playing"/>. A game whose start is broken
+    /// (<see cref="IsBrokenStart"/>) is started again, up to <see cref="MaxStarts"/> starts in all.
+    /// </summary>
     public async Task WaitReadyAsync(bool playing, TimeSpan timeout, CancellationToken ct)
     {
         var deadline = DateTime.UtcNow + timeout;
         var answered = false;
         var reported = DateTime.UtcNow;
+        var starts = 1;
         while (true)
         {
-            if (HasExited)
+            // Asked before the log is read: a game that is ready has logged a broken start by then.
+            var exited = HasExited;
+            var ready = !exited && await IsReadyAsync();
+            if (startLog?.ReadNewLines().Any(IsBrokenStart) == true)
+            {
+                if (starts == MaxStarts)
+                    throw new SetupException($"The {Role} game started broken {MaxStarts} times in a row: its .NET runtime could not add "
+                        + $"the fields its mods ask for (\"the GC in use can't migrate instances\"). Run it again. See {LogPath}");
+                starts++;
+                Console.WriteLine($"{Role}: started broken, its .NET runtime could not add the fields its mods ask for; "
+                    + $"starting it again ({starts} of {MaxStarts})...");
+                StartAgain();
+                (answered, reported, deadline) = (false, DateTime.UtcNow, DateTime.UtcNow + timeout);
+                continue;
+            }
+            if (exited)
             {
                 RunStatus.Current.SetGame(Role, "exited");
                 throw new SetupException($"The {Role} game exited while loading. See {LogPath}");
             }
-            try
+            if (ready)
             {
-                using var request = new CancellationTokenSource(TimeSpan.FromSeconds(4));
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, request.Token);
-                var value = JsonNode.Parse(await Http.GetStringAsync(BaseUrl + "/api/v1/game/state", linked.Token));
-                if ((bool?)value?["success"] == true)
-                {
-                    if (!playing || (string?)value["data"]?["program_state"] == "Playing")
-                    {
-                        var seconds = sinceLaunch.Elapsed.TotalSeconds;
-                        RunStatus.Current.SetGame(Role, "ready", seconds);
-                        Console.WriteLine($"{Role}: ready after {ConsoleText.Duration(seconds)}");
-                        return;
-                    }
-                    if (!answered)
-                    {
-                        (answered, reported) = (true, DateTime.UtcNow);
-                        RunStatus.Current.SetGame(Role, "loading the colony");
-                        Console.WriteLine($"{Role}: RIMAPI answers after {ConsoleText.Duration(sinceLaunch.Elapsed.TotalSeconds)}; loading the colony...");
-                    }
-                }
-            }
-            catch (Exception e) when (e is HttpRequestException or System.Text.Json.JsonException
-                                          || (e is OperationCanceledException && !ct.IsCancellationRequested))
-            {
+                // From here on the log is the cases'.
+                startLog = null;
+                var seconds = sinceLaunch.Elapsed.TotalSeconds;
+                RunStatus.Current.SetGame(Role, "ready", seconds);
+                Console.WriteLine($"{Role}: ready after {ConsoleText.Duration(seconds)}");
+                return;
             }
             if (DateTime.UtcNow >= deadline)
                 throw new SetupException(playing
@@ -302,6 +361,29 @@ internal sealed partial class Peer : IDisposable
                     + (answered ? ", in the colony" : ", RIMAPI not answering yet") + "...");
             }
             await Task.Delay(1000, ct);
+        }
+
+        async Task<bool> IsReadyAsync()
+        {
+            try
+            {
+                using var request = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, request.Token);
+                var value = JsonNode.Parse(await Http.GetStringAsync(BaseUrl + "/api/v1/game/state", linked.Token));
+                if ((bool?)value?["success"] != true) return false;
+                if (!playing || (string?)value["data"]?["program_state"] == "Playing") return true;
+                if (!answered)
+                {
+                    (answered, reported) = (true, DateTime.UtcNow);
+                    RunStatus.Current.SetGame(Role, "loading the colony");
+                    Console.WriteLine($"{Role}: RIMAPI answers after {ConsoleText.Duration(sinceLaunch.Elapsed.TotalSeconds)}; loading the colony...");
+                }
+            }
+            catch (Exception e) when (e is HttpRequestException or System.Text.Json.JsonException
+                                          || (e is OperationCanceledException && !ct.IsCancellationRequested))
+            {
+            }
+            return false;
         }
     }
 
@@ -507,7 +589,7 @@ internal sealed partial class Peer : IDisposable
     public static partial Regex Ansi();
 }
 
-/// <summary>Reads only lines appended after construction; a replaced or truncated log is an error.</summary>
+/// <summary>Reads only lines appended after construction, or after an offset; a replaced or truncated log is an error.</summary>
 internal sealed class LogTail
 {
     private readonly string path;
@@ -519,6 +601,13 @@ internal sealed class LogTail
     {
         this.path = path;
         offset = length = File.Exists(path) ? new FileInfo(path).Length : 0;
+    }
+
+    /// <param name="from">Where to start reading, at most the log's length by the time it is first read.</param>
+    public LogTail(string path, long from)
+    {
+        this.path = path;
+        offset = length = from;
     }
 
     public List<string> ReadNewLines()

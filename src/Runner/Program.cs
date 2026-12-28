@@ -491,6 +491,8 @@ internal sealed class Run(Options options, string workDir, Journal journal)
             foreach (var peer in peers) peer.Dispose();
         }
 
+        DescribeRestarts(report.Environment, peers);
+        status.SetEnvironment(report.Environment);
         report.Seconds = started.Elapsed.TotalSeconds;
         Console.WriteLine("Checking the game logs for errors...");
         report.CollectLogErrors(peers, KnownIssue.LoadEmbedded(), suiteDefinition.ErrorMarkers);
@@ -500,7 +502,21 @@ internal sealed class Run(Options options, string workDir, Journal journal)
     /// <summary>Says in a report's environment that the run was headless; a run with windows has no such entry.</summary>
     internal static void DescribeMode(JsonObject environment, bool headless)
     {
-        if (headless) environment["headless"] = "yes (--headless): the games had no windows and drew no interface";
+        if (!headless) return;
+        environment["headless"] = "yes (--headless): the games had no windows and drew no interface";
+        // Only what every game gets: a launch's own environment comes after it (Peer.Launch).
+        environment["garbage_collection"] = $"{Peer.BackgroundGcVariable}={Peer.HeadlessBackgroundGc} "
+            + (Peer.TestersBackgroundGc == null ? "for headless games" : "from the runner's own environment")
+            + ", unless a case starts one with its own value (0: no collections in the background, which can break a headless game's start)";
+    }
+
+    /// <summary>Names in a report's environment the games that had to be started again; without one it has no such entry.</summary>
+    internal static void DescribeRestarts(JsonObject environment, IEnumerable<Peer> peers)
+    {
+        var again = peers.Where(p => p.BrokenLogs.Count > 0)
+            .Select(p => $"{p.Role} ({string.Join(", ", p.BrokenLogs.Select(Path.GetFileName))})").ToList();
+        if (again.Count > 0)
+            environment["started_again"] = string.Join(", ", again) + ": the game's .NET runtime could not add the fields its mods ask for";
     }
 
     /// <summary>

@@ -152,6 +152,7 @@ internal sealed class Report
         foreach (var peer in peers)
         {
             AddScrubbed(zip, scrubber, peer.LogPath, prefix + peer.Role + ".log");
+            foreach (var broken in peer.BrokenLogs) AddScrubbed(zip, scrubber, broken, prefix + Path.GetFileName(broken));
             AddScrubbed(zip, scrubber, Path.Combine(peer.Profile, "Config", "ModsConfig.xml"), prefix + peer.Role + "-ModsConfig.xml");
         }
     }

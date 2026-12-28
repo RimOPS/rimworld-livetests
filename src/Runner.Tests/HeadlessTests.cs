@@ -70,7 +70,7 @@ public class HeadlessTests
         if (OperatingSystem.IsWindows()) Assert.Ignore("The stand-in for the game is a shell script.");
         var script = Path.Combine(run, "game.sh");
         // One line of arguments for each start.
-        File.WriteAllText(script, "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/starts\"\nexec sleep 120\n");
+        File.WriteAllText(script, "#!/bin/sh\necho \"$* gc=$DOTNET_gcConcurrent\" >> \"$(dirname \"$0\")/starts\"\nexec sleep 120\n");
         if (!OperatingSystem.IsWindows())
             File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var game = new GameInstall(run, script, Path.Combine(run, "Mods"), "1.7", []);
@@ -100,6 +100,9 @@ public class HeadlessTests
         var lines = File.ReadAllLines(starts);
         Assert.That(lines, Has.Length.EqualTo(2));
         Assert.That(lines.Select(l => l.Split(' ').Contains("-headless")), Is.All.EqualTo(headless));
+        // A headless game's start can break on a background collection; a game with windows keeps its settings.
+        var set = Environment.GetEnvironmentVariable(Peer.BackgroundGcVariable);
+        Assert.That(lines.Select(l => l.Split("gc=")[1]), Is.All.EqualTo(set ?? (headless ? "0" : "")));
     }
 
     /// <summary>A case that changes a window between two that only read the game's state.</summary>
@@ -170,11 +173,33 @@ public class HeadlessTests
     {
         JsonObject environment = new() { ["suite"] = "s" };
         Run.DescribeMode(environment, headless: false);
-        Assert.That(environment.ContainsKey("headless"), Is.False);
+        Assert.That(environment.Select(e => e.Key), Is.EqualTo(new[] { "suite" }));
         Run.DescribeMode(environment, headless: true);
         var report = new Report { Name = "My Mod", RunDir = run, Cases = [], Environment = environment, Evidence = [] };
         Assert.That(report.Markdown(), Does.Contain("| headless | yes (--headless)"));
         Assert.That((string)report.Json()["environment"]!["headless"]!, Does.StartWith("yes"));
+    }
+
+    // The tester's value is the runner's own environment, which every game inherits.
+    [TestCase(null, "DOTNET_gcConcurrent=0 for headless games, unless")]
+    [TestCase("0", "DOTNET_gcConcurrent=0 from the runner's own environment")]
+    [TestCase("1", "DOTNET_gcConcurrent=1 from the runner's own environment")]
+    public void TheReportNamesTheCollectionSettingOfAHeadlessRun(string? set, string expected)
+    {
+        var before = Environment.GetEnvironmentVariable(Peer.BackgroundGcVariable);
+        JsonObject environment = [];
+        try
+        {
+            Environment.SetEnvironmentVariable(Peer.BackgroundGcVariable, set);
+            Run.DescribeMode(environment, headless: false);
+            Assert.That(environment, Is.Empty);
+            Run.DescribeMode(environment, headless: true);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(Peer.BackgroundGcVariable, before);
+        }
+        Assert.That((string?)environment["garbage_collection"], Does.StartWith(expected).And.Contain("unless a case starts one with its own value"));
     }
 
     [Test]
