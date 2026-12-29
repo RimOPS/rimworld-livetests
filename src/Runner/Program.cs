@@ -361,7 +361,8 @@ internal sealed class Run(Options options, string workDir, Journal journal)
         var suiteMods = await resolver.ResolveAsync(suiteDefinition.Mods, ct);
         var extraMods = explicitMods.Where(m => suiteMods.All(r => r.PackageId != m.PackageId)
             && m.PackageId is not (Manifest.RimApiId or Manifest.HarmonyId)).ToList();
-        if (BuiltAgainst.Check(testMod, suiteMods.Concat(extraMods)) is { } unknown) Console.WriteLine("Warning: " + unknown);
+        var warning = BuiltAgainst.Check(testMod, suiteMods.Concat(extraMods));
+        if (warning != null) Console.WriteLine("Warning: " + warning);
         var rimApi = await resolver.ResolveAsync(new ModRequirement(Manifest.RimApiId, "RIMAPI", "pinned"), ct);
         var stager = new ModStager(game.ModsDir, journal, Console.Out);
         stager.SweepStaleLinks();
@@ -417,6 +418,7 @@ internal sealed class Run(Options options, string workDir, Journal journal)
                 RunDir = suiteDir,
                 Cases = [],
                 Evidence = evidence,
+                Warning = warning,
                 Environment = new JsonObject
                 {
                     ["tested"] = Describe(mods.Where(m => manifest.Find(m.PackageId) is { Self: true })),

@@ -44,14 +44,13 @@ public class BuiltAgainstTests
         Assert.That(BuiltAgainst.Check(TestMod("one"), [Mod("other", "a.b"), Multiplayer("mp", "one")]), Is.Null);
 
     [Test]
-    public void AnotherMultiplayerIsRefusedAndBothFoldersAreNamed()
+    public void AnotherMultiplayerIsAWarningThatNamesBothFolders()
     {
         var testMod = TestMod("one");
         var other = Multiplayer("mp", "two");
-        var error = Assert.Throws<SetupException>(() => BuiltAgainst.Check(testMod, [other]))!;
-        Assert.That(error.Message, Does.Contain(testMod.Path).And.Contain(other.Path).And.Contain("Multiplayer.dll differs"));
+        Assert.That(BuiltAgainst.Check(testMod, [other]), Does.Contain(testMod.Path).And.Contain(other.Path).And.Contain("Multiplayer.dll differs"));
         File.Delete(Path.Combine(other.Path, "1.7", "AssembliesCustom", "Multiplayer.dll"));
-        Assert.That(Assert.Throws<SetupException>(() => BuiltAgainst.Check(testMod, [other]))!.Message, Does.Contain("is missing"));
+        Assert.That(BuiltAgainst.Check(testMod, [other]), Does.Contain("is missing"));
     }
 
     [Test]
@@ -60,11 +59,25 @@ public class BuiltAgainstTests
 
     [TestCase("")]
     [TestCase("Multiplayer.dll")]
-    public void ADamagedListIsRefused(string content)
+    public void ADamagedListIsOnlyAWarning(string content)
     {
         var testMod = TestMod("one");
         File.WriteAllText(Path.Combine(testMod.Path, BuiltAgainst.FileName), content);
-        Assert.That(Assert.Throws<SetupException>(() => BuiltAgainst.Check(testMod, [Multiplayer("mp", "one")]))!.Message, Does.Contain("is damaged"));
+        Assert.That(BuiltAgainst.Check(testMod, [Multiplayer("mp", "one")]), Does.Contain("damaged"));
+    }
+
+    [Test]
+    public void TheReportShowsTheWarningBeforeTheCases()
+    {
+        Report Report(string? warning) => new()
+        {
+            Name = "Test", RunDir = root, Cases = [new CaseResult("A01", "a case")], Environment = [], Evidence = [], Warning = warning,
+        };
+        var warned = Report("another Multiplayer");
+        Assert.That(warned.Markdown().IndexOf("**Warning:** another Multiplayer", StringComparison.Ordinal),
+            Is.Positive.And.LessThan(warned.Markdown().IndexOf("A01", StringComparison.Ordinal)));
+        Assert.That((string?)warned.Json()["warning"], Is.EqualTo("another Multiplayer"));
+        Assert.That(Report(null).Markdown(), Does.Not.Contain("Warning"));
     }
 
     [Test]

@@ -670,7 +670,8 @@ dotnet <artifacts>/runner/<executable>.dll --mod <your mod> --test-mod <artifact
 ```
 
 With the multiplayer module, the test mod remembers which Multiplayer it was compiled against (`built-against.txt` in its
-folder). The runner refuses to start a suite with another Multiplayer, and says which two folders don't fit together.
+folder). A suite with another Multiplayer still runs, but the runner warns, on the console and at the top of the report, and
+names the two folders that don't fit together. Don't trust the results of such a run without a second look.
 
 The first build fetches the pinned harness into `~/.cache/rimworld-livetests/harness/<commit>`
 (`%LOCALAPPDATA%\rimworld-livetests\harness` on Windows), which needs `git`. A floating pin's lookup is limited to 60
