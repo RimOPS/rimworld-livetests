@@ -94,7 +94,7 @@ internal sealed partial class Peer : IDisposable
         Directory.CreateDirectory(Path.Combine(Profile, "Saves"));
         new XDocument(new XElement("PrefsData",
             Fields(("volumeMaster", 0), ("volumeMusic", 0), ("volumeGame", 0), ("volumeAmbient", 0), ("volumeUI", 0),
-                ("screenWidth", 1024), ("screenHeight", 768), ("windowPositionX", windowX), ("windowPositionY", 50),
+                ("screenWidth", 1024), ("screenHeight", 768), ("windowPositionX", windowX), ("windowPositionY", Poc.WindowTop),
                 ("fullscreen", "False"), ("uiScale", 1), ("runInBackground", "True"), ("devMode", "True"),
                 ("pauseOnError", "False"), ("openLogOnWarnings", "False"), ("resetModsConfigOnCrash", "False"))))
             .Save(Path.Combine(config, "Prefs.xml"));
