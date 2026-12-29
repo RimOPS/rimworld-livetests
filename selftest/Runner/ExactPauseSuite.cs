@@ -45,6 +45,7 @@ internal sealed class ExactPauseSuite(Peer hostPeer, Peer clientPeer, Cancellati
         new("EX07", "A condition that throws fails the wait with its error, and the next one works"),
         new("EX08", "The ordinary pause and resume still work after exact waits"),
         new("EX09", "A wait that only one game reaches fails within seconds with both games' state"),
+        new("EX10", "Games that stop at different ticks fail the wait, and the report has every stop"),
     ];
 
     public override async Task RunAsync()
@@ -72,8 +73,9 @@ internal sealed class ExactPauseSuite(Peer hostPeer, Peer clientPeer, Cancellati
             ["at the start"] = await FailsAsync("broken at the start", null, "never starts", "error"),
         });
         await Step("EX08", OrdinaryAsync);
-        // Last: the two games are apart after it.
+        // Last: the two games are apart after each of them.
         await Step("EX09", OneGameAsync);
+        await Step("EX10", DifferentTicksAsync);
     }
 
     // The ticks a wait must stop at are known, so two games that are wrong alike don't pass.
@@ -176,6 +178,30 @@ internal sealed class ExactPauseSuite(Peer hostPeer, Peer clientPeer, Cancellati
         var ran = await RunPairUntil(p => p.Select((s, i) => (int)s["world_ticks"]! >= (int)before[i]["world_ticks"]! + 60).All(r => r));
         var paused = await WaitPair(p => p.All(MultiplayerAcceptance.Paused) && (int)p[0]["world_ticks"]! == (int)p[1]["world_ticks"]!);
         return new JsonObject { ["ran"] = Arr(ran), ["paused"] = Arr(paused) };
+    }
+
+    // The client's stop can come before the runner notices the host's, after it, or, when the cancel is faster, never. The report
+    // has to say what the games themselves know, whichever it is.
+    private async Task<JsonNode> DifferentTicksAsync()
+    {
+        var (failure, seconds) = await FailureAsync("ticks, later on one game", new JsonObject { ["count"] = 100, ["later"] = 100, ["role"] = "client" });
+        if (!failure.Message.Contains("Only the host stopped at first") && !failure.Message.Contains("did not stop alike"))
+            throw new CaseFailure("The wait failed for another reason than two different stops: " + failure.Message, failure.Evidence);
+        var stop = (int)failure.Evidence!["wait"]!["id"]!;
+        foreach (var peer in new[] { host, client })
+        {
+            var known = (await peer.RequestAsync("exact report", "exact_report", new JsonObject { ["id"] = stop }, ct))["result"];
+            if (!JsonNode.DeepEquals(known, failure.Evidence![peer.Role + "_stop"]))
+                throw new CaseFailure($"The report does not have the {peer.Role}'s stop: {known?.ToJsonString() ?? "none"}", failure.Evidence);
+        }
+        // Only the first of the three shows that a stop after the failure still gets into the report.
+        var way = failure.Evidence!["client_stop"] == null ? "cancelled first"
+            : failure.Message.Contains("Only the host stopped at first") ? "late stop" : "both seen at once";
+        await ResyncClientAsync();
+        return new JsonObject
+        {
+            ["way"] = way, ["seconds"] = seconds, ["failure"] = failure.Message, ["next"] = await WaitTicksAsync(100, "Superfast"),
+        };
     }
 
     private async Task<JsonNode> OneGameAsync()

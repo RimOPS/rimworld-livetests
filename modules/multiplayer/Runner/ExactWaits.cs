@@ -42,9 +42,9 @@ internal abstract partial class MultiplayerSuite
         await WaitPair(p => p.All(MultiplayerAcceptance.Paused), Math.Min(PauseGraceSeconds, timeoutSeconds));
         Peer[] peers = [host, client];
         var results = new JsonObject?[2];
+        var tails = peers.Select(p => new LogTail(p.LogPath)).ToArray();
         try
         {
-            var tails = peers.Select(p => new LogTail(p.LogPath)).ToArray();
             await Task.WhenAll(peers.Select(p => p.RequestAsync("run until exact", "exact_sent", request, ct)));
             await ExactStopsAsync(id, request, peers, tails, results, deadline);
             if (ExactWaits.Problem(results[0]!, results[1]!) is { } problem) throw new CaseFailure($"{problem}: {request.ToJsonString()}");
@@ -58,7 +58,7 @@ internal abstract partial class MultiplayerSuite
         {
             var evidence = e is CaseFailure { Evidence: JsonObject own } ? (JsonObject)own.DeepClone() : new JsonObject();
             evidence["wait"] = request.DeepClone();
-            evidence["cleanup"] = await EndExactAsync(id, peers, results);
+            evidence["cleanup"] = await EndExactAsync(id, peers, tails, results);
             for (var i = 0; i < 2; i++) evidence[peers[i].Role + "_stop"] = results[i]?.DeepClone();
             throw new CaseFailure($"{e.Message}. Host: {ExactWaits.Show(results[0])}. Client: {ExactWaits.Show(results[1])}", evidence);
         }
@@ -85,7 +85,7 @@ internal abstract partial class MultiplayerSuite
             {
                 var other = await peers[1 - one].RequestAsync("exact report", "exact_report", new JsonObject { ["id"] = id }, ct);
                 if (ExactWaits.Missed(results[one]!, other))
-                    throw new CaseFailure($"Only the {peers[one].Role} stopped, and the {peers[1 - one].Role} went on to "
+                    throw new CaseFailure($"Only the {peers[one].Role} stopped at first, and the {peers[1 - one].Role} went on to "
                         + $"{other["clocks"]!.ToJsonString()}{(desynced ? ", and the games have desynced" : "")}: {request.ToJsonString()}");
             }
             if (desynced) throw await DesyncFailureAsync(pair!);
@@ -96,20 +96,51 @@ internal abstract partial class MultiplayerSuite
         }
     }
 
-    // Leaves no wait behind and the games paused. What fails here is only noted, as the wait's own failure says more.
-    private async Task<JsonNode> EndExactAsync(int id, Peer[] peers, JsonObject?[] results)
+    // Leaves no wait behind and the games paused. What fails here is only noted, as the wait's own failure says more. The other
+    // game can still stop until the cancel has reached it, so its log is read once more after that.
+    private async Task<JsonNode> EndExactAsync(int id, Peer[] peers, LogTail[] tails, JsonObject?[] results)
     {
-        try
+        var asked = new JsonObject { ["id"] = id };
+        var notes = new JsonArray();
+        await TryAsync(() => client.RequestAsync("cancel exact", "exact_cancelled", asked, ct, ExactCleanupSeconds));
+        await TryAsync(() => host.InvokeAsync("pause", ct));
+        var reports = new JsonObject?[2];
+        var deadline = DateTime.UtcNow.AddSeconds(ExactCleanupSeconds);
+        for (var i = 0; i < 2; i++)
         {
-            await client.RequestAsync("cancel exact", "exact_cancelled", new JsonObject { ["id"] = id }, ct, ExactCleanupSeconds);
-            await host.InvokeAsync("pause", ct);
-            for (var i = 0; i < 2; i++)
-                results[i] ??= (await peers[i].RequestAsync("exact report", "exact_report", new JsonObject { ["id"] = id }, ct))["result"] as JsonObject;
-            return Arr(await WaitPair(p => p.All(MultiplayerAcceptance.Paused), ExactCleanupSeconds));
+            var peer = i;
+            await TryAsync(async () =>
+            {
+                while (true)
+                {
+                    reports[peer] = await peers[peer].RequestAsync("exact report", "exact_report", asked, ct, ExactCleanupSeconds);
+                    if ((int)reports[peer]!["cancelled"]! == id) return;
+                    if (DateTime.UtcNow >= deadline) throw new CaseFailure($"The {peers[peer].Role} did not carry out the cancel in {ExactCleanupSeconds} s");
+                    await Task.Delay(50, ct);
+                }
+            });
+
+            // The answer can overtake the log's line of the same stop.
+            var known = reports[i]?["result"] as JsonObject;
+            var logLimit = DateTime.UtcNow.AddSeconds(2);
+            while ((results[i] ??= peers[i].NewEvent(tails[i], "exact_stopped", e => (int?)e["id"] == id)) == null
+                && known != null && DateTime.UtcNow < logLimit)
+                await Task.Delay(50, ct);
+            results[i] ??= known;
         }
-        catch (Exception e) when (e is CaseFailure or TimeoutException or InvalidOperationException)
+        await TryAsync(async () => notes.Add((JsonNode)Arr(await WaitPair(p => p.All(MultiplayerAcceptance.Paused), ExactCleanupSeconds))));
+        return notes;
+
+        async Task TryAsync(Func<Task> step)
         {
-            return "The games could not be paused after the failed wait: " + e.Message;
+            try
+            {
+                await step();
+            }
+            catch (Exception e) when (e is CaseFailure or TimeoutException or InvalidOperationException)
+            {
+                notes.Add((JsonNode)("After the failed wait: " + e.Message));
+            }
         }
     }
 }

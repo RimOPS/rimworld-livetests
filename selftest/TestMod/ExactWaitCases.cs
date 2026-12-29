@@ -27,6 +27,13 @@ public static partial class Actions
             var sees = Environment.GetEnvironmentVariable("LIVETEST_ROLE") == Str(request, "role");
             return () => sees && Find.TickManager.TicksGame >= end;
         };
+        // One game sees it later than the other, so both stop, but not together.
+        ExactConditions["ticks, later on one game"] = request =>
+        {
+            var later = Environment.GetEnvironmentVariable("LIVETEST_ROLE") == Str(request, "role") ? Int(request, "later", 0) : 0;
+            var end = Find.TickManager.TicksGame + Int(request, "count", 0) + later;
+            return () => Find.TickManager.TicksGame >= end;
+        };
         ExactConditions["never"] = _ => () => false;
         ExactConditions["broken"] = request =>
         {

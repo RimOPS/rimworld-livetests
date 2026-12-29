@@ -36,6 +36,7 @@ public static partial class Actions
     private static ExactReadiness exactReadiness = new();
     private static ExactWait exactWait;
     private static int exactMap;
+    private static int exactCancelled = -1;
 
     // The waits that are over, by ID: plain values, with nothing of the game in them.
     private static readonly Dictionary<int, Dictionary<string, object>> exactResults = new();
@@ -114,14 +115,15 @@ public static partial class Actions
 
     /// <summary>
     /// This game's result of the wait with this "id", null while it has none, together with its clocks now. A game whose
-    /// timer is past the other's stop and that has no result did not see what the other saw.
+    /// timer is past the other's stop and that has no result did not see what the other saw. "cancelled" is the last
+    /// wait this game was told to end: before it has carried out that command, a stop can still come.
     /// </summary>
     [DebugAction(Category, "Live: exact report", allowedGameStates = AllowedGameStates.Playing)]
     public static void ExactReport()
     {
         var id = Int(Request(), "id", -1);
         ExactNoticeReload();
-        Emit("exact_report", new { id, result = exactResults.TryGetValue(id, out var result) ? result : null, timer = TickPatch.Timer, clocks = ExactClocks() });
+        Emit("exact_report", new { id, result = exactResults.TryGetValue(id, out var result) ? result : null, cancelled = exactCancelled, timer = TickPatch.Timer, clocks = ExactClocks() });
     }
 
     private static TimeSpeed ExactSpeed(JsonElement request)
@@ -170,6 +172,7 @@ public static partial class Actions
         RequireSynchronized("Ending a wait must be synchronized");
         ExactNoticeReload();
         exactReadiness.Cancel(id);
+        exactCancelled = id;
         if (exactWait?.Id != id) return;
         exactWait = null;
         MP.AsyncWorldTime.SetTimeEverywhere(TimeSpeed.Paused);
