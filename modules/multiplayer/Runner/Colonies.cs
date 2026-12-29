@@ -81,6 +81,7 @@ internal abstract partial class MultiplayerSuite
     protected async Task<JsonObject> WaitColoniesAsync(Func<JsonObject, bool>? condition = null, string? otherwise = null)
     {
         var deadline = DateTime.UtcNow.AddSeconds(30);
+        var looks = new Looks();
         while (true)
         {
             await WaitPair(p => p.All(MultiplayerAcceptance.Paused), PauseGraceSeconds);
@@ -92,7 +93,7 @@ internal abstract partial class MultiplayerSuite
             if (DateTime.UtcNow >= deadline)
                 throw new CaseFailure(differences.Count > 0 ? "Peers differ: " + string.Join("; ", differences.Take(10))
                     : otherwise ?? "The condition was not met", new JsonObject { ["host"] = onHost, ["client"] = onClient });
-            await Task.Delay(500, ct);
+            await looks.NextAsync(ct);
         }
     }
 
