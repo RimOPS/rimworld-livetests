@@ -669,6 +669,9 @@ dotnet msbuild <folder>/livetests.proj -t:Build
 dotnet <artifacts>/runner/<executable>.dll --mod <your mod> --test-mod <artifacts>/testmod
 ```
 
+With the multiplayer module, the test mod remembers which Multiplayer it was compiled against (`built-against.txt` in its
+folder). The runner refuses to start a suite with another Multiplayer, and says which two folders don't fit together.
+
 The first build fetches the pinned harness into `~/.cache/rimworld-livetests/harness/<commit>`
 (`%LOCALAPPDATA%\rimworld-livetests\harness` on Windows), which needs `git`. A floating pin's lookup is limited to 60
 an hour without `GITHUB_TOKEN` or `GH_TOKEN`.

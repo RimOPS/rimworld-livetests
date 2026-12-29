@@ -42,5 +42,11 @@
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(TestModOutput)/1.7/Assemblies" />
     <Copy SourceFiles="Mod/About/About.xml" DestinationFolder="$(TestModOutput)/About" />
     <Copy SourceFiles="Mod/LoadFolders.xml" DestinationFolder="$(TestModOutput)" />
+    <!-- Which Multiplayer the test mod was compiled against: the runner refuses to load another one with it (BuiltAgainst.cs). -->
+    <GetFileHash Condition="$(UsesMultiplayer)" Files="$(MultiplayerAssemblies)/Multiplayer.dll;$(MultiplayerAssemblies)/MultiplayerCommon.dll">
+      <Output TaskParameter="Items" ItemName="BuiltAgainst" />
+    </GetFileHash>
+    <WriteLinesToFile Condition="$(UsesMultiplayer)" File="$(TestModOutput)/built-against.txt"
+                      Lines="@(BuiltAgainst->'%(FileHash)  %(Filename)%(Extension)')" Overwrite="true" />
   </Target>
 </Project>
