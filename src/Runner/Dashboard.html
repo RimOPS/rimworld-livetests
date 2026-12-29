@@ -238,8 +238,11 @@
     list.replaceChildren(...d.suites.map(suite => renderSuite(suite, d.suites.length > 1, d.done, suite === active)));
     list.scrollTop = scroll;
     if (following) {
-      // The running case; while its games start, the active suite; once nothing runs, the case that failed.
+      // The running case; between two cases, the last that finished; while its games start, the active suite; once the
+      // run is over, the case that failed.
+      const ended = active ? [...list.querySelectorAll(":is(details[open], div.suite) :is(tr.PASS, tr.FAIL, tr.BLOCKED)")] : [];
       const row = list.querySelector("details[open] tr.RUNNING, div.suite tr.RUNNING")
+        || ended.at(-1)
         || list.querySelector(".suite.active")
         || list.querySelector("details[open] tr.FAIL, div.suite tr.FAIL");
       if (row) {
