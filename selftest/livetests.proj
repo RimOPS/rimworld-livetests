@@ -1,7 +1,13 @@
 <Project>
   <!--
     The harness's own live tests: a case pack like that of any other repo, but built with the harness it lies in instead of
-    a pinned one. Multiplayer is the only mod. A runner for this computer, against the pinned Multiplayer or your own build:
+    a pinned one. Multiplayer is the only mod.
+
+    With the pinned Multiplayer, which the build and the runner download (the README's "Developing" says how to start it):
+
+      dotnet msbuild selftest/livetests.proj -t:Build
+
+    With a Multiplayer of your own, as a runner for each system that has it inside:
 
       dotnet msbuild selftest/livetests.proj -t:Bundle -p:LiveTestsMods=<packaged Multiplayer folder>
         -p:LiveTestsStamp=local -p:LiveTestsOutput=<folder>

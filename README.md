@@ -941,9 +941,14 @@ alone.
 dotnet test src/Runner.Tests
 ```
 
-The live tests in `selftest` run the harness in real games. They need a packaged Multiplayer, or take the pinned one:
+The live tests in `selftest` run the harness in real games, with the pinned Multiplayer or a packaged one of your own:
 
 ```sh
+# with the pinned Multiplayer (the newest integration build), which the build and the runner download
+dotnet msbuild selftest/livetests.proj -t:Build
+dotnet artifacts/selftest/runner/harness-livetests.dll --test-mod artifacts/selftest/testmod
+
+# with your own, as a runner for each system that has it inside
 dotnet msbuild selftest/livetests.proj -t:Bundle -p:LiveTestsMods=<Multiplayer folder> -p:LiveTestsStamp=local -p:LiveTestsOutput=<folder>
 ```
 

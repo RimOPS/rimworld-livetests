@@ -54,7 +54,8 @@ public static partial class Actions
         exactRefusal = PatchMultiplayer(harmony, typeof(AsyncTimeComp), "Tick", nameof(ExactMapTicked))
             ?? PatchMultiplayer(harmony, typeof(AsyncWorldTimeComp), "Tick", nameof(ExactWorldTicked))
             ?? PatchMultiplayer(harmony, typeof(TickPatch), "DoTick", nameof(ExactStepDone));
-        if (exactRefusal != null) Log.Error("[LIVE] " + exactRefusal);
+        // Only a warning, as a logged error fails every suite, also one that never waits exactly. The wait itself refuses.
+        if (exactRefusal != null) Log.Warning("[LIVE] " + exactRefusal);
     }
 
     // By name, so that a Multiplayer without the method is a message instead of a test mod that doesn't load.
