@@ -401,6 +401,8 @@ internal sealed class Run(Options options, string workDir, Journal journal)
         var suiteMods = await resolver.ResolveAsync(suiteDefinition.Mods, ct);
         var extraMods = explicitMods.Where(m => suiteMods.All(r => r.PackageId != m.PackageId)
             && m.PackageId is not (Manifest.RimApiId or Manifest.HarmonyId)).ToList();
+        var warning = BuiltAgainst.Check(testMod, suiteMods.Concat(extraMods));
+        if (warning != null) Console.WriteLine("Warning: " + warning);
         var rimApi = await resolver.ResolveAsync(new ModRequirement(Manifest.RimApiId, "RIMAPI", "pinned"), ct);
         var stager = new ModStager(game.ModsDir, journal, Console.Out);
         stager.SweepStaleLinks();
@@ -444,7 +446,8 @@ internal sealed class Run(Options options, string workDir, Journal journal)
                 list.Any() ? string.Join(", ", list.Select(m => $"{m.Name} {m.Version}".Trim())) : "none";
             // Where each mod came from, so a run against a floating pin can be repeated with the same build.
             string Source(ModFolder m) =>
-                explicitMods.Any(e => FsLinks.SamePath(e.Path, m.Path)) ? "--mod folder"
+                explicitMods.Any(e => FsLinks.SamePath(e.Path, m.Path))
+                    ? "--mod folder" + (Downloads.Describe(m) is { } from ? ", a copy of " + from : "")
                 : resolver.Downloaded(m) ? "downloaded from the Steam Workshop"
                 : Downloads.Describe(m) ?? (bundle != null && m.Path.StartsWith(bundle.Dir) ? "bundled" : "installed");
             var loaded = mods.Concat([rimApi]).Concat(harmony == null ? [] : [harmony]);
@@ -455,6 +458,7 @@ internal sealed class Run(Options options, string workDir, Journal journal)
                 RunDir = suiteDir,
                 Cases = [],
                 Evidence = evidence,
+                Warning = warning,
                 Environment = new JsonObject
                 {
                     ["tested"] = Describe(mods.Where(m => manifest.Find(m.PackageId) is { Self: true })),
