@@ -209,13 +209,14 @@ internal sealed class Run(Options options, string workDir, Journal journal)
             .OrderBy(d => Array.IndexOf(DlcOrder, d.PackageId.Split('.').Last()) is var i && i < 0 ? 99 : i).ToList();
         var definitions = options.SelectSuites(Suites.All);
         status.Describe(manifest.Name, options.Headless, options.FastClock);
-        foreach (var definition in definitions) status.AddSuite(definition.Name, definition.Description);
         var dlcText = dlc.Count == 0 ? "no DLC" : "DLC " + string.Join(", ", dlc.Select(d => d.FolderName));
         if (options.Headless) dlcText += options.FastClock ? ", headless with the faster clock" : ", headless";
         Console.WriteLine(definitions.Count == 1
             ? $"{manifest.Name} live tests, suite {definitions[0].Name}: RimWorld {game.Version}, {dlcText}"
             : $"{manifest.Name} live tests, {definitions.Count} suites ({string.Join(", ", definitions.Select(d => d.Name))}): "
                 + $"RimWorld {game.Version}, {dlcText}");
+        var runDir = Path.Combine(workDir, "results", DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+        ListSuites(status, definitions, runDir, journal, options.Headless, Console.Out, ct);
         var bundle = Bundle.Extract(workDir);
         var explicitMods = Program.ReadMods(options.Mods);
         var testMod = options.TestMod != null ? Program.RequireMod(options.TestMod, "--test-mod")
@@ -226,7 +227,6 @@ internal sealed class Run(Options options, string workDir, Journal journal)
             new SteamWorkshop(game, Path.Combine(workDir, "state", "steam")));
         var shared = new Shared(manifest, game, dlc, bundle, explicitMods, testMod, resolver);
 
-        var runDir = Path.Combine(workDir, "results", DateTime.Now.ToString("yyyyMMdd-HHmmss"));
         Directory.CreateDirectory(runDir);
         status.SetResultsDir(runDir);
         Console.WriteLine($"Results and game logs go to {runDir}");
@@ -236,10 +236,50 @@ internal sealed class Run(Options options, string workDir, Journal journal)
             : await RunSeveralAsync(shared, definitions, runDir, started, ct);
     }
 
+    /// <summary>
+    /// Gives the dashboard every suite of the run with its cases, before any game starts. The suites created here only
+    /// name their cases: each is created again, with the games it runs in, once those are ready, and its cases then
+    /// replace these. A suite that cannot name its cases yet is listed without them, with a warning.
+    /// </summary>
+    internal static void ListSuites(RunStatus status, IReadOnlyList<SuiteDefinition> definitions, string runDir, Journal journal,
+        bool headless, TextWriter warnings, CancellationToken ct)
+    {
+        foreach (var definition in definitions) status.AddSuite(definition.Name, definition.Description);
+        foreach (var definition in definitions)
+        {
+            // Games that never start: a peer writes nothing until it gets a profile or is launched.
+            var peers = new List<Peer>();
+            try
+            {
+                foreach (var spec in definition.Peers) peers.Add(new Peer(spec.Role, runDir, journal, []) { Headless = headless });
+                status.SetCases(definition.Name, [.. definition.Create(peers, ct).Cases]);
+            }
+            catch (Exception e)
+            {
+                warnings.WriteLine($"Warning: the dashboard lists the cases of {definition.Name} only once its games are ready: {e.Message}");
+            }
+            finally
+            {
+                foreach (var peer in peers) peer.Dispose();
+            }
+        }
+    }
+
     /// <summary>One suite, its report in the run's folder.</summary>
     private async Task<int> RunOneAsync(Shared shared, SuiteDefinition definition, string runDir, CancellationToken ct)
     {
-        var (report, zip, _) = await RunSuiteAsync(shared, definition, runDir, ct);
+        SuiteRun run;
+        try
+        {
+            run = await RunSuiteAsync(shared, definition, runDir, ct);
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // The run ends with this error too; here the dashboard shows it at the suite, above the cases it did not run.
+            status.SuiteFinished(definition.Name, e is SetupException ? "SETUP ERROR" : "ERROR", e.Message);
+            throw;
+        }
+        var (report, zip, _) = run;
         status.SuiteFinished(definition.Name, report.Status, report.Error ?? report.Blocked);
         Console.WriteLine();
         Console.WriteLine($"Result: {report.Status} ({report.Summary()}{(report.Summary() == "" ? "" : ", ")}{ConsoleText.Duration(report.Seconds)})");
@@ -361,6 +401,8 @@ internal sealed class Run(Options options, string workDir, Journal journal)
         var suiteMods = await resolver.ResolveAsync(suiteDefinition.Mods, ct);
         var extraMods = explicitMods.Where(m => suiteMods.All(r => r.PackageId != m.PackageId)
             && m.PackageId is not (Manifest.RimApiId or Manifest.HarmonyId)).ToList();
+        var warning = BuiltAgainst.Check(testMod, suiteMods.Concat(extraMods));
+        if (warning != null) Console.WriteLine("Warning: " + warning);
         var rimApi = await resolver.ResolveAsync(new ModRequirement(Manifest.RimApiId, "RIMAPI", "pinned"), ct);
         var stager = new ModStager(game.ModsDir, journal, Console.Out);
         stager.SweepStaleLinks();
@@ -404,7 +446,8 @@ internal sealed class Run(Options options, string workDir, Journal journal)
                 list.Any() ? string.Join(", ", list.Select(m => $"{m.Name} {m.Version}".Trim())) : "none";
             // Where each mod came from, so a run against a floating pin can be repeated with the same build.
             string Source(ModFolder m) =>
-                explicitMods.Any(e => FsLinks.SamePath(e.Path, m.Path)) ? "--mod folder"
+                explicitMods.Any(e => FsLinks.SamePath(e.Path, m.Path))
+                    ? "--mod folder" + (Downloads.Describe(m) is { } from ? ", a copy of " + from : "")
                 : resolver.Downloaded(m) ? "downloaded from the Steam Workshop"
                 : Downloads.Describe(m) ?? (bundle != null && m.Path.StartsWith(bundle.Dir) ? "bundled" : "installed");
             var loaded = mods.Concat([rimApi]).Concat(harmony == null ? [] : [harmony]);
@@ -415,6 +458,7 @@ internal sealed class Run(Options options, string workDir, Journal journal)
                 RunDir = suiteDir,
                 Cases = [],
                 Evidence = evidence,
+                Warning = warning,
                 Environment = new JsonObject
                 {
                     ["tested"] = Describe(mods.Where(m => manifest.Find(m.PackageId) is { Self: true })),

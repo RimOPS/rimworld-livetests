@@ -309,10 +309,11 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
     protected async Task Until(Func<Task<bool>> probe, int timeoutSeconds, string failure)
     {
         var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
+        var looks = new Looks();
         while (!await probe())
         {
             if (DateTime.UtcNow >= deadline) throw new TimeoutException(failure);
-            await Task.Delay(500, ct);
+            await looks.NextAsync(ct);
         }
     }
 
@@ -411,6 +412,41 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
         {
             ["incident"] = incident, ["world_object"] = worldObject, ["map"] = map, ["points"] = points, ["check"] = check,
         }, ct, timeoutSeconds: 60);
+
+    /// <summary>
+    /// Brings a named trader for both players: a ship for an orbital <paramref name="kind"/> (a TraderKindDef), such as
+    /// Orbital_BulkGoods, otherwise a caravan that walks in, such as Caravan_Outlander_BulkGoods. It has at least the
+    /// <paramref name="stock"/> of each def. Fails when the game brings none.
+    /// </summary>
+    protected async Task<JsonObject> BringTrader(Peer peer, string name, string kind, string? map = null, params (string Def, int Count)[] stock)
+    {
+        var brought = await peer.RequestAsync("trader", "trader",
+            new JsonObject { ["name"] = name, ["kind"] = kind, ["map"] = map, ["stock"] = Counts(stock) }, ct, timeoutSeconds: 60);
+        return (bool?)brought["arrived"] == true ? brought
+            : throw new CaseFailure($"The game brought no {kind} trader", brought.DeepClone());
+    }
+
+    /// <summary>
+    /// Orders a named colonist to trade with a named trader, as one game's player does with a right click: on the trader, or
+    /// for a ship on the named comms console. The trade opens once the colonist is there.
+    /// </summary>
+    protected Task<JsonObject> OrderTrade(Peer peer, string negotiator, string trader, string? console = null) =>
+        peer.RequestAsync("trade", "trade_ordered",
+            new JsonObject { ["trader"] = trader, ["negotiator"] = negotiator, ["console"] = console }, ct);
+
+    /// <summary>Sets how many of each def the open trade with a named trader buys (more than 0) or sells (less than 0).</summary>
+    protected Task<JsonObject> SetTradeCounts(Peer peer, string trader, params (string Def, int Count)[] counts) =>
+        peer.RequestAsync("trade", "trade_counts", new JsonObject { ["trader"] = trader, ["counts"] = Counts(counts) }, ct);
+
+    /// <summary>
+    /// Accepts the open trade with a named trader, which closes it. The answer holds "counts", what it moves, "paid", the
+    /// silver the colony pays, and "trader_short", whether the trader cannot pay the whole price.
+    /// </summary>
+    protected Task<JsonObject> AcceptTrade(Peer peer, string trader) =>
+        peer.RequestAsync("trade", "trade_accepted", new JsonObject { ["trader"] = trader, ["accept"] = true }, ct);
+
+    private static JsonObject Counts((string Def, int Count)[] counts) =>
+        new(counts.Select(c => KeyValuePair.Create(c.Def, (JsonNode?)c.Count)));
 
     /// <summary>One game's open dialogs, the topmost first, each with its text and its options with their keys.</summary>
     protected async Task<JsonArray> OpenDialogs(Peer peer) =>

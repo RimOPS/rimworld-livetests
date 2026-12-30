@@ -25,6 +25,9 @@ internal sealed class Report
     public required JsonObject Environment { get; init; }
     /// <summary>What every game of the suite was asked and answered. Hold its lock to use it: see <see cref="Peer.Record"/>.</summary>
     public required JsonArray Evidence { get; init; }
+
+    /// <summary>What a reader must know before they trust the results, such as another Multiplayer than the test mod's.</summary>
+    public string? Warning { get; init; }
     public List<LogError> LogErrors { get; } = [];
     public string? Error { get; set; }
     public bool Interrupted { get; set; }
@@ -74,6 +77,7 @@ internal sealed class Report
     public string Body()
     {
         var md = new StringBuilder();
+        if (Warning != null) md.AppendLine("**Warning:** " + Warning).AppendLine();
         md.Append(CaseTable()).AppendLine();
         if (Error != null) md.AppendLine("**Stopped:** " + Error).AppendLine();
         if (Blocked != null) md.AppendLine("**Stopped, blocked:** " + Blocked).AppendLine();
@@ -118,7 +122,7 @@ internal sealed class Report
     {
         ["status"] = Status,
         ["duration_seconds"] = Math.Round(Seconds, 1),
-        ["error"] = Error, ["blocked"] = Blocked,
+        ["error"] = Error, ["blocked"] = Blocked, ["warning"] = Warning,
         ["environment"] = Environment.DeepClone(),
         ["cases"] = new JsonArray(Cases.Select(c => (JsonNode)new JsonObject
         {
@@ -179,6 +183,7 @@ internal sealed class Report
         if (Issues == null) return null;
         var title = $"Live tests ({Environment["suite"]}) {Status}: {Environment["tested"]} on {Environment["os"]}, DLC: {Environment["dlc"]}";
         var body = new StringBuilder()
+            .AppendLine(Warning == null ? "" : "Warning: " + Cell(Warning))
             .AppendLine(CaseTable())
             .AppendLine(Error == null ? "" : "Stopped: " + Cell(Error))
             .AppendLine(EnvironmentTable())

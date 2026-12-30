@@ -37,6 +37,7 @@ internal abstract partial class MultiplayerSuite
         await Arbiter.WaitReadyAsync(playing: false, TimeSpan.FromMinutes(6), ct);
         Arbiter.RequireTestMod();
         var deadline = DateTime.UtcNow.AddSeconds(ArbiterJoinSeconds);
+        var looks = new Looks();
         while (true)
         {
             var onHost = await host.SnapshotAsync(ct);
@@ -45,7 +46,7 @@ internal abstract partial class MultiplayerSuite
             if (problem == null) return;
             if (DateTime.UtcNow >= deadline)
                 throw new CaseFailure($"The arbiter did not start to play in {ArbiterJoinSeconds} s: {problem}");
-            await Task.Delay(500, ct);
+            await looks.NextAsync(ct);
         }
     }
 
@@ -105,6 +106,7 @@ internal abstract partial class MultiplayerSuite
     protected async Task<JsonObject> WaitSameGame(int timeoutSeconds = 60)
     {
         var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
+        var looks = new Looks();
         while (true)
         {
             await WaitPair(p => p.All(MultiplayerAcceptance.Paused), PauseGraceSeconds);
@@ -121,7 +123,7 @@ internal abstract partial class MultiplayerSuite
             if (differences.Count == 0) return reports;
             if (DateTime.UtcNow >= deadline)
                 throw new CaseFailure("The games are not the same: " + string.Join("; ", differences.Distinct().Take(10)), reports);
-            await Task.Delay(500, ct);
+            await looks.NextAsync(ct);
         }
     }
 }

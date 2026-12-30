@@ -25,6 +25,8 @@ public sealed class NamedThings : GameComponent
     public Dictionary<string, int> maps = new();
     /// <summary>World objects, such as the caravans of <c>Live: caravan</c>, by name, to their ID.</summary>
     public Dictionary<string, int> worldObjects = new();
+    /// <summary>Trade ships of <c>Live: trader</c>, by name, to their load ID; a caravan's trader is in <see cref="ids"/>.</summary>
+    public Dictionary<string, string> ships = new();
     /// <summary>What <c>Live: send caravan</c> waits for: the arrivals of named caravans, by name.</summary>
     internal Dictionary<string, Actions.CaravanArrivals> arrivals = new();
     public NamedThings(Game game) { }
@@ -33,10 +35,12 @@ public sealed class NamedThings : GameComponent
         Scribe_Collections.Look(ref ids, "mpLiveNamedThings", LookMode.Value, LookMode.Value);
         Scribe_Collections.Look(ref maps, "mpLiveNamedMaps", LookMode.Value, LookMode.Value);
         Scribe_Collections.Look(ref worldObjects, "mpLiveNamedWorldObjects", LookMode.Value, LookMode.Value);
+        Scribe_Collections.Look(ref ships, "mpLiveNamedShips", LookMode.Value, LookMode.Value);
         Scribe_Collections.Look(ref arrivals, "mpLiveCaravanArrivals", LookMode.Value, LookMode.Deep);
         ids ??= new Dictionary<string, int>();
         maps ??= new Dictionary<string, int>();
         worldObjects ??= new Dictionary<string, int>();
+        ships ??= new Dictionary<string, string>();
         arrivals ??= new Dictionary<string, Actions.CaravanArrivals>();
     }
 }
@@ -86,6 +90,13 @@ public static partial class Actions
                 .FirstOrDefault(t => t.thingIDNumber == id);
     }
 
+    /// <summary>
+    /// Spawns "name", a thing of "def" in its default stuff, on the first free cell from the centre of the map named "map"
+    /// (by default the home map), or from the named thing "near", within 10 cells. An item can be a stack of "count". A
+    /// building belongs to the colony; it can be a "frame" with its "materials", or "powered" by a battery of its own, and
+    /// "floor" is laid under it first. An item can be "forbidden".
+    /// For example {"name": "silver", "def": "Silver", "count": 500, "near": "beacon"}.
+    /// </summary>
     [DebugAction(Category, "Live: spawn", allowedGameStates = AllowedGameStates.PlayingOnMap)]
     public static void SpawnRequest()
     {
@@ -96,9 +107,14 @@ public static partial class Actions
         Require(Str(request, "floor") is not { } floor || DefDatabase<TerrainDef>.GetNamedSilentFail(floor) != null, $"Unknown floor {Str(request, "floor")}");
         var materials = Int(request, "materials", 1);
         Require(materials >= 1, $"materials is how many times a frame's cost it holds, at least 1, not {materials}");
+        var count = Int(request, "count", 1);
+        Require(count >= 1 && count <= Math.Max(1, def.stackLimit), $"A stack of {def.defName} holds 1 to {Math.Max(1, def.stackLimit)}, not {count}");
+        var near = Str(request, "near");
+        Require(near == null || Str(request, "map") == null, "Give \"near\" or \"map\", not both: near puts the thing on that thing's map");
+        Require(near == null || NamedThing(near) is { Spawned: true }, $"{near} is not spawned");
         MapByName(Str(request, "map"));
         SpawnNamed(name, def.defName, Flag(request, "frame"), Flag(request, "forbidden"), Flag(request, "powered"), Str(request, "floor"),
-            materials, Str(request, "map"));
+            materials, Str(request, "map"), count, near);
     }
 
     /// <summary>
@@ -208,16 +224,19 @@ public static partial class Actions
     /// rounding goes against it, so a case that waits for every frame to finish should give it several times its cost.
     /// </param>
     public static void SpawnNamed(string name, string defName, bool frame, bool forbidden, bool powered, string floor, int materials,
-        string mapName)
+        string mapName, int count, string near)
     {
         RequireSynchronized("Spawning must be synchronized");
         Require(!Named.ids.ContainsKey(name), $"{name} already exists");
         var def = DefDatabase<ThingDef>.GetNamed(defName);
-        var map = MapByName(mapName);
+        var center = near == null ? null : NamedThing(near);
+        Require(center == null || center.Spawned, $"{near} is not spawned");
+        var map = center?.Map ?? MapByName(mapName);
         // Deterministic search from the centre: this runs inside a synchronized command on every peer.
         var item = def.category == ThingCategory.Item;
         var flooring = floor == null ? null : DefDatabase<TerrainDef>.GetNamed(floor);
-        var cell = GenRadial.RadialCellsAround(map.Center, 40, true)
+        var cell = GenRadial.RadialCellsAround(center?.Position ?? map.Center, center == null ? 40 : 10, true)
+            .Where(c => c.InBounds(map))
             .First(c => item
                 ? c.Standable(map) && !c.Fogged(map) && c.GetFirstItem(map) == null && c.GetEdifice(map) == null
                 // With a floor to lay, the ground itself may not take the building yet.
@@ -252,6 +271,7 @@ public static partial class Actions
             thing = built;
         }
         else thing = ThingMaker.MakeThing(def, stuff);
+        thing.stackCount = count;
         if (thing.def.CanHaveFaction) thing.SetFaction(Faction.OfPlayer);
         thing = GenSpawn.Spawn(thing, cell, map, Rot4.North);
         if (forbidden) thing.SetForbidden(true, warnOnFail: false);

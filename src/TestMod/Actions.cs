@@ -101,6 +101,7 @@ public static partial class Actions
             ["windows"] = OpenWindows(),
             ["letters"] = GameReady ? Letters() : null,
             ["caravans"] = CaravanOrders(),
+            ["trades"] = GameReady ? TradesReport() : null,
         };
         foreach (var add in SnapshotFields) add(snapshot);
         Emit("snapshot", snapshot);
