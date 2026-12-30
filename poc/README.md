@@ -1,11 +1,12 @@
 # Two live-test runs at once: a proof of concept
 
-Not for use and not to be merged. It shows on a Mac that two runs can go side by side when each has its own game copy,
-work folder, host port, dashboard port and window row.
+Not for use and not to be merged. It shows on a Mac and on Windows that two runs can go side by side when each has its own
+game copy, work folder, host port, dashboard port and window row.
 
-**This branch itself has not run a live test.** The runs were made with an earlier, rougher form of the same changes on
-another commit of the harness. This one builds, its unit tests pass, and the scripts were tried with a stand-in for the
-runner. Whether a second copy of the game is allowed is not settled, see RIMW-372.
+**What ran.** On Windows, this branch played the suite `allow-tool` alone and in all three pairs (headless or with windows),
+and every run passed: the run IDs are in the review of pull request #60. On the Mac, the runs were made with an earlier,
+rougher form of the same changes on another commit of the harness. The scripts below are for macOS and were tried only with
+a stand-in for the runner. Whether a second copy of the game is allowed is not settled, see RIMW-372.
 
 The runner and the test mod read these environment variables. Without them everything is as before.
 
@@ -42,5 +43,5 @@ Start no other game or run meanwhile, and leave the windows visible. Afterwards 
 ## What is not here
 
 A list of the runs, cleaning up after a crashed run, a check whether there is room for a second run, keeping a game copy
-up to date, and Windows. If a runner is killed, `<runner> cleanup --game <its copy> --work-dir <its folder>` ends its
+up to date, choosing the windows' spot from the size of the screen, and scripts for Windows. If a runner is killed, `<runner> cleanup --game <its copy> --work-dir <its folder>` ends its
 games and removes its links.
