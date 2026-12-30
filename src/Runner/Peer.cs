@@ -40,6 +40,18 @@ internal sealed partial class Peer : IDisposable
     /// </summary>
     public bool Headless { get; init; }
 
+    /// <summary>
+    /// Whether a Multiplayer server in this game hands out <see cref="FastClockSteps"/> steps per second instead of 60
+    /// (--fast-clock). Only the hosting game has a server.
+    /// </summary>
+    public bool FastClock { get; init; }
+
+    /// <summary>The steps per second with --fast-clock.</summary>
+    internal const int FastClockSteps = 120;
+
+    /// <summary>Tells the test mod how many steps per second a server in its game hands out.</summary>
+    internal const string ServerStepsVariable = "LIVETEST_SERVER_STEPS";
+
     // RIMAPI listens under this name, so requests keep it; ConnectAsync picks the address.
     private string BaseUrl => $"http://localhost:{ApiPort}";
 
@@ -192,6 +204,21 @@ internal sealed partial class Peer : IDisposable
     /// <summary>What a headless game gets for <see cref="BackgroundGcVariable"/> unless its launch sets it.</summary>
     internal static string HeadlessBackgroundGc => TestersBackgroundGc ?? "0";
 
+    /// <summary>Fills in what a start of this game gets, on top of the runner's own environment.</summary>
+    internal void SetEnvironment(IDictionary<string, string?> variables, IReadOnlyDictionary<string, string> launch)
+    {
+        variables["SteamAppId"] = GameInstall.SteamAppId;
+        variables["LIVETEST_REQUEST"] = RequestPath;
+        variables["LIVETEST_ROLE"] = Role;
+        // Without the option a value from the runner's own environment must not count.
+        variables.Remove(ServerStepsVariable);
+        if (FastClock) variables[ServerStepsVariable] = FastClockSteps.ToString();
+        // A headless game runs background collections while it loads its mods, and one of them at the wrong moment can break
+        // the start (IsBrokenStart).
+        if (Headless) variables[BackgroundGcVariable] = HeadlessBackgroundGc;
+        foreach (var (name, value) in launch) variables[name] = value;
+    }
+
     private void Launch(GameInstall game, string runDir, string username, string[] gameArgs,
         IReadOnlyDictionary<string, string> environment, bool append)
     {
@@ -225,13 +252,7 @@ internal sealed partial class Peer : IDisposable
         }
         info.WorkingDirectory = runDir;
         info.UseShellExecute = false;
-        info.Environment["SteamAppId"] = GameInstall.SteamAppId;
-        info.Environment["LIVETEST_REQUEST"] = RequestPath;
-        info.Environment["LIVETEST_ROLE"] = Role;
-        // A headless game runs background collections while it loads its mods, and one of them at the wrong moment can break
-        // the start (IsBrokenStart).
-        if (Headless) info.Environment[BackgroundGcVariable] = HeadlessBackgroundGc;
-        foreach (var (name, value) in environment) info.Environment[name] = value;
+        SetEnvironment(info.Environment, environment);
         process = new Process { StartInfo = info };
         if (logWriter != null)
         {
@@ -430,6 +451,15 @@ internal sealed partial class Peer : IDisposable
             throw new SetupException($"The test mod did not load in the {Role} game. See {LogPath}");
     }
 
+    /// <summary>
+    /// Adds an entry to the run's evidence. All games of a suite share that list, and a suite may ask two of them at the
+    /// same time, so every use of it holds its lock.
+    /// </summary>
+    internal void Record(JsonObject entry)
+    {
+        lock (evidence) evidence.Add((JsonNode)entry);
+    }
+
     /// <summary>Invokes one exactly named test action. A POST is never retried: its outcome may be uncertain.</summary>
     public async Task InvokeAsync(string name, CancellationToken ct)
     {
@@ -469,7 +499,7 @@ internal sealed partial class Peer : IDisposable
             using var response = await Http.PostAsync(runUrl, content, ct);
             // RIMAPI answers a refused or failed action with an error status and its reason in the body.
             var result = ParseAnswer(response.StatusCode, await response.Content.ReadAsStringAsync(ct));
-            evidence.Add((JsonNode)new JsonObject { ["peer"] = Role, ["action"] = name, ["result"] = result?.DeepClone() });
+            Record(new JsonObject { ["peer"] = Role, ["action"] = name, ["result"] = result?.DeepClone() });
             if ((bool?)result?["success"] != true)
                 throw new InvalidOperationException($"'{fullName}' failed on {Role}: {ApiError(response.StatusCode, result)}");
         }
@@ -534,7 +564,7 @@ internal sealed partial class Peer : IDisposable
                     others.Add((string?)value["request"] ?? "no request");
                     continue;
                 }
-                evidence.Add((JsonNode)new JsonObject { ["peer"] = Role, ["event"] = value.DeepClone() });
+                Record(new JsonObject { ["peer"] = Role, ["event"] = value.DeepClone() });
                 return value["data"]!.AsObject();
             }
             if (DateTime.UtcNow >= deadline)
@@ -543,6 +573,22 @@ internal sealed partial class Peer : IDisposable
                         + (others.Count == 0 ? "" : $"; it wrote {phase} for: {string.Join(", ", others)}"));
             await Task.Delay(100, ct);
         }
+    }
+
+    /// <summary>
+    /// The first event with this phase that fits, among the log lines the tail has not read yet; null when there is none.
+    /// It asks the game nothing, for an event that comes some time after the action that causes it.
+    /// </summary>
+    internal JsonObject? NewEvent(LogTail tail, string phase, Func<JsonObject, bool> fits)
+    {
+        foreach (var line in tail.ReadNewLines())
+        {
+            var value = ParseEvent(line);
+            if (value == null || (string?)value["phase"] != phase || !fits(value["data"]!.AsObject())) continue;
+            Record(new JsonObject { ["peer"] = Role, ["event"] = value.DeepClone() });
+            return value["data"]!.AsObject();
+        }
+        return null;
     }
 
     public Task<JsonObject> SnapshotAsync(CancellationToken ct) => EventAsync("snapshot", "snapshot", ct);
@@ -572,7 +618,8 @@ internal sealed partial class Peer : IDisposable
     /// <summary>
     /// Invokes an action with its request, and waits for the event of this request: the test mod writes the request's ID,
     /// such as "client-12", on every event the request causes. Another event with the same phase is left alone, such as
-    /// the one that the other player's command writes in this game.
+    /// the one that the other player's command writes in this game. Several games can be asked at the same time, but one
+    /// game takes one request after another: each request overwrites the file of the one before.
     /// </summary>
     public Task<JsonObject> RequestAsync(string action, string phase, JsonObject request, CancellationToken ct, int timeoutSeconds = 15)
     {

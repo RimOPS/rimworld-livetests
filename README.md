@@ -18,6 +18,7 @@ self-contained file per OS, with the mods under test inside.
 | `src/Runner` | The runner: finds the game, stages mods, starts the games, runs a suite, writes the report |
 | `src/TestMod` | The test mod's generic actions: snapshot, time control, spawn, name, new map, caravan, send caravan, name world object, incident, dialog, trader, trade, view, select, right click, press, invoke, designate, inspect, state, GUI changes (gizmos, windows, inspect tabs), mod settings, save and load |
 | `modules/multiplayer` | Two games running [Multiplayer](https://github.com/rwmt/Multiplayer): hosting, joining, several colonies, the Dialogs button, the arbiter, config sync, session state, save/reload, rejoin and warm join through join points |
+| `selftest` | The harness's own live tests, a case pack with Multiplayer as its only mod |
 | `build/LiveTests.proj` | Builds a repo's runner and test mod, and its downloads (`Bundle`) |
 | `wrapper/livetests-wrapper.targets` | The wrapper a repo checks in |
 | `pins.json` | The mods every run loads: Harmony and RIMAPI |
@@ -456,6 +457,44 @@ a map where nothing happens, with async time) and 15 at Ultrafast, and a pause c
 - Every loop that waits has a limit, and fails with a message that says what did not happen. Count the limit in ticks,
   so that it is the same on a slow computer, and use seconds only for a game that hangs or stands still.
 
+`RunUntilExactAsync` stops both games at an exact step, also at Ultrafast. Neither asks the server: each looks at the
+condition after every tick, lets the step finish and pauses itself. The two stop at the same tick, at most one step after
+the condition first held:
+
+```csharp
+await RunUntilExactAsync("ticks", new JsonObject { ["count"] = 2500 }, "Ultrafast");
+await RunUntilExactAsync("door open", new JsonObject { ["door"] = "D1", ["within"] = 600 }, "Superfast");
+```
+
+"ticks" is the harness's own condition. A case pack adds others in `RegisterCasePack`. The outer function runs once, when
+the wait starts, and what it returns is asked after every tick:
+
+```csharp
+ExactConditions["door open"] = request =>
+{
+    var door = (Building_Door)NamedThing(Str(request, "door"));
+    return () => door.Open;
+};
+```
+
+- **Use it** to act at a certain moment, or to wait at a high speed. **Keep the ordinary pause** (`RunPairUntil`, "pause",
+  "resume") in cases about pausing, joining, async time and time votes, and in at least one whole suite: it goes through the
+  server as a player's does. A suite with an arbiter has to use it too.
+- The game must be paused. What either player ordered before the wait comes first. A setting that Multiplayer sends a
+  moment after its last change, such as a slider, may not: wait for its effect first.
+- The wait fails after `within` ticks: without it 10,000, and for "ticks" 1,000 more than its `count`. They count on the map
+  named `map`, or on the first map. If that map stands still for 600 steps, about 10 seconds (5 with the
+  [faster clock](#a-faster-clock)), the wait fails too.
+- When only one game stops, the case fails at once with what both noted. The two are apart from then on, as after a desync,
+  and need `ResyncClientAsync`.
+- The games stop because the condition held at some tick of the step. It may be false again by the end, so check in the
+  paused game what the case needs. When it held from the start, no time goes by and the result says `at_start`.
+- A condition only reads, and only what is the same for every player: not the map a player looks at, a selection, a window,
+  or `Faction.OfPlayer` in a game with several colonies. `Find.TickManager.TicksGame` is the time of the wait's map. Look a
+  thing up once in the outer function, but keep its ID instead if it can leave the map and come back as another object.
+- A client that joins again from a snapshot before the wait stops at the same tick. Don't save, reload or join while a wait
+  goes on.
+
 With the multiplayer module, `WarmJoinAsync` brings the client back mid-game as a player joining a running colony. The
 client's game leaves and quits. The host makes a fresh join point at the current tick, as Multiplayer does when a player
 joins, and a new client game joins through it. The host keeps its process, so its mods' static caches keep what they
@@ -737,7 +776,7 @@ To update, change `LiveTestsHarnessCommit` and `LiveTestsHarnessVersion`, and co
 
 ```
 <executable> [--suite <name>[,<name>...]|all] [--game <path>] [--dlc all|none|Royalty,...] [--mod <dir>]...
-             [--client-config <mod>=<file>]... [--headless] [--keep-open] [--port <n>]
+             [--client-config <mod>=<file>]... [--headless [--fast-clock]] [--keep-open] [--port <n>]
              [--dashboard-host <address>]
 <executable> cleanup
 ```
@@ -856,6 +895,18 @@ still pass. Look at the number of BLOCKED cases before you rely on it. A later c
 mark too. An unmarked case that waits for a game to draw is BLOCKED at that point and stops the suite, as for a covered
 window.
 
+### A faster clock
+
+`--headless --fast-clock` lets the server of a Multiplayer game hand out up to 120 steps per second instead of 60, so every
+speed can run twice as fast. What happens in a step does not change. A game that can't keep up gets fewer steps, as always.
+
+- **Use it** to repeat long suites while you work on a case, best together with `RunUntilExactAsync` and Ultrafast.
+- **Don't use it** for a suite about pausing, joining, async time or time votes, or as the only proof of a fix: players have
+  60 steps. With it an order takes twice as many ticks to reach both games, so an ordinary pause comes that much later.
+- It needs `--headless`, and does nothing in a suite without Multiplayer. The report's environment table names it under
+  `server_clock`, and the dashboard shows FAST CLOCK. A suite fails when it hosts and its server has another clock than the
+  run asked for, for example because a new Multiplayer version changed the code that the test mod patches.
+
 ### A game that starts broken
 
 RimWorld 1.7 adds the fields that mods such as Vanilla Expanded Framework ask for while it loads them. Sometimes its
@@ -888,6 +939,17 @@ alone.
 
 ```sh
 dotnet test src/Runner.Tests
+```
+
+The live tests in `selftest` run the harness in real games, with the pinned Multiplayer or a packaged one of your own:
+
+```sh
+# with the pinned Multiplayer (the newest integration build), which the build and the runner download
+dotnet msbuild selftest/livetests.proj -t:Build
+dotnet artifacts/selftest/runner/harness-livetests.dll --test-mod artifacts/selftest/testmod
+
+# with your own, as a runner for each system that has it inside
+dotnet msbuild selftest/livetests.proj -t:Bundle -p:LiveTestsMods=<Multiplayer folder> -p:LiveTestsStamp=local -p:LiveTestsOutput=<folder>
 ```
 
 `StartWithoutMultiplayerTests` checks a built test mod with the multiplayer module: one-game suites start it without

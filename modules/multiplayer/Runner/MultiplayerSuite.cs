@@ -103,6 +103,9 @@ internal abstract partial class MultiplayerSuite(Peer hostPeer, Peer clientPeer,
         // plays a moment before its server takes joins, longer with many mods, and Multiplayer turns an early join away.
         await Until(async () => await host.SnapshotAsync(ct) is var s && (bool?)s["connected"] == true && (bool?)s["accepting"] == true,
             60, "Host did not start");
+        // A run must not say that it used the faster clock when its server doesn't, or the other way round.
+        if ((int?)(await host.SnapshotAsync(ct))["server_steps"] is var steps && steps != (host.FastClock ? Peer.FastClockSteps : 60))
+            throw new CaseFailure($"The host's server hands out {steps} steps per second {(host.FastClock ? "with" : "without")} --fast-clock");
         if (Arbiter != null) await StartArbiterAsync();
         if (configs == ConfigSync.Off)
         {

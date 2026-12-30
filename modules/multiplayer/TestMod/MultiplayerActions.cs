@@ -58,6 +58,8 @@ public static partial class Actions
         RegisterRequestIds();
         RegisterDesyncs();
         RegisterTimeSpeeds();
+        RegisterExactWait();
+        RegisterServerClock();
         RegisterTrades();
     }
 
@@ -119,6 +121,8 @@ public static partial class Actions
                 viewers = m.AsyncTime().CurrentPlayerCount,
                 // Persistent sessions (synced dialogs such as a ritual or a trade) that hold this map's time.
                 pausing_sessions = PausingSessions(m) }).ToArray();
+        snapshot["server_steps"] = serverSteps;
+        snapshot["world_ticks"] = playing ? MP.AsyncWorldTime.worldTicks : -1;
         // What each colonist bar group's Dialogs button offers this player; empty for a spectator, who has no bar.
         snapshot["dialogs_button"] = playing ? DialogsButtonSnapshot() : null;
         // Forced pauses (a dialog, a joining player) count: the clock is stopped either way.
@@ -192,6 +196,7 @@ public static partial class Actions
     {
         var request = OptionalRequest();
         Require(MP.Client == null, "Already connected; refusing a second host request");
+        Require(clockRefusal == null, clockRefusal);
         var isObject = request.ValueKind == System.Text.Json.JsonValueKind.Object;
         var traces = isObject && Flag(request, "desync_traces");
         var arbiter = isObject && Flag(request, "arbiter");

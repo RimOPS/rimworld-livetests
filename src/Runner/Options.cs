@@ -33,6 +33,8 @@ internal sealed class Options
           --headless             start the games without windows: for a computer without a monitor, where games with
                                  windows run too slowly. Not faster otherwise, and each game uses more than twice the
                                  CPU time. Cases that need a drawn window are BLOCKED
+          --fast-clock           with --headless: twice as many steps per second in Multiplayer games. Not for a suite
+                                 about pausing, joining or async time, and no replacement for a run without it
           --keep-open            leave the games running afterwards; run `{exe} cleanup` when done
           --no-open              do not open the results folder at the end (never opened when output is
                                  redirected; links are only printed)
@@ -69,6 +71,8 @@ internal sealed class Options
     public IPAddress? Host { get; private set; }
     /// <summary>Start every game without a window: --headless.</summary>
     public bool Headless { get; private set; }
+    /// <summary>Let the hosting game's server hand out twice as many steps per second: --fast-clock.</summary>
+    public bool FastClock { get; private set; }
     public bool KeepOpen { get; private set; }
     public bool NoOpen { get; private set; }
     public bool Verbose { get; private set; }
@@ -102,6 +106,7 @@ internal sealed class Options
                 case "--port": o.Port = CheckedPort(Value(), "--port"); break;
                 case "--dashboard-host": o.Host = CheckedHost(Value(), "--dashboard-host"); break;
                 case "--headless": o.Headless = true; break;
+                case "--fast-clock": o.FastClock = true; break;
                 case "--keep-open": o.KeepOpen = true; break;
                 case "--no-open": o.NoOpen = true; break;
                 case "--verbose": o.Verbose = true; break;
@@ -112,6 +117,8 @@ internal sealed class Options
         }
         if (o.SuiteNames.Count > 0 && o.SelectSuites(suites ?? Suites.All).Count > 1 && o.KeepOpen)
             throw new SetupException("--keep-open works with one suite: the next suite needs the Mods folder back.");
+        if (o.FastClock && !o.Headless)
+            throw new SetupException("--fast-clock needs --headless: games with windows can't keep up with it.");
         if (o.Command == "bundle" && (o.Out == null || o.TestMod == null))
             throw new SetupException("bundle needs --out and --test-mod");
         if (o.Command == "fetch" && o.PackageId == null)

@@ -208,9 +208,9 @@ internal sealed class Run(Options options, string workDir, Journal journal)
         var dlc = options.SelectDlc(game.Dlc)
             .OrderBy(d => Array.IndexOf(DlcOrder, d.PackageId.Split('.').Last()) is var i && i < 0 ? 99 : i).ToList();
         var definitions = options.SelectSuites(Suites.All);
-        status.Describe(manifest.Name, options.Headless);
+        status.Describe(manifest.Name, options.Headless, options.FastClock);
         var dlcText = dlc.Count == 0 ? "no DLC" : "DLC " + string.Join(", ", dlc.Select(d => d.FolderName));
-        if (options.Headless) dlcText += ", headless";
+        if (options.Headless) dlcText += options.FastClock ? ", headless with the faster clock" : ", headless";
         Console.WriteLine(definitions.Count == 1
             ? $"{manifest.Name} live tests, suite {definitions[0].Name}: RimWorld {game.Version}, {dlcText}"
             : $"{manifest.Name} live tests, {definitions.Count} suites ({string.Join(", ", definitions.Select(d => d.Name))}): "
@@ -414,7 +414,7 @@ internal sealed class Run(Options options, string workDir, Journal journal)
 
         Directory.CreateDirectory(suiteDir);
         var evidence = new JsonArray();
-        var peers = suiteDefinition.Peers.Select(spec => new Peer(spec.Role, suiteDir, journal, evidence) { Headless = options.Headless }).ToList();
+        var peers = suiteDefinition.Peers.Select(spec => new Peer(spec.Role, suiteDir, journal, evidence) { Headless = options.Headless, FastClock = options.FastClock }).ToList();
         foreach (var peer in peers) status.SetGame(peer.Role, "not started");
         // The .NET builds of 1.7 also write the player's own Player.log, whatever -logFile says.
         for (var i = 0; i < game.PlayerLogs.Count; i++)
@@ -475,7 +475,7 @@ internal sealed class Run(Options options, string workDir, Journal journal)
                     ["long_events"] = "run without waiting for the loading window",
                 },
             };
-            DescribeMode(report.Environment, options.Headless);
+            DescribeMode(report.Environment, options.Headless, options.FastClock);
             foreach (var (key, value) in suiteDefinition.Environment) report.Environment[key] = value;
             status.SetEnvironment(report.Environment);
 
@@ -559,9 +559,14 @@ internal sealed class Run(Options options, string workDir, Journal journal)
         }
     }
 
-    /// <summary>Says in a report's environment that the run was headless; a run with windows has no such entry.</summary>
-    internal static void DescribeMode(JsonObject environment, bool headless)
+    /// <summary>
+    /// Says in a report's environment that the run was headless, and that it had the faster clock; a run without has no such
+    /// entry.
+    /// </summary>
+    internal static void DescribeMode(JsonObject environment, bool headless, bool fastClock = false)
     {
+        if (fastClock)
+            environment["server_clock"] = $"faster (--fast-clock): a Multiplayer server hands out up to {Peer.FastClockSteps} steps per second instead of 60";
         if (!headless) return;
         environment["headless"] = "yes (--headless): the games had no windows and drew no interface";
         // Only what every game gets: a launch's own environment comes after it (Peer.Launch).

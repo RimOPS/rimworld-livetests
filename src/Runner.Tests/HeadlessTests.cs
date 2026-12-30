@@ -169,6 +169,46 @@ public class HeadlessTests
     }
 
     [Test]
+    public void TheFasterClockNeedsAHeadlessRun()
+    {
+        Assert.That(Options.Parse(["--headless"]).FastClock, Is.False);
+        // In either order.
+        Assert.That(Options.Parse(["--headless", "--fast-clock"]).FastClock, Is.True);
+        Assert.That(Options.Parse(["--fast-clock", "--headless"]).FastClock, Is.True);
+        Assert.That(() => Options.Parse(["--fast-clock"]), Throws.TypeOf<SetupException>().With.Message.Contains("--headless"));
+        Assert.That(Options.Usage, Does.Contain("--fast-clock"));
+    }
+
+    [Test]
+    public void OnlyARunWithTheFasterClockTellsItsGames()
+    {
+        // As if the runner's own environment had it.
+        Dictionary<string, string?> variables = new() { [Peer.ServerStepsVariable] = "240" };
+        using var ordinary = NewPeer("host", headless: true);
+        ordinary.SetEnvironment(variables, new Dictionary<string, string>());
+        Assert.That(variables, Does.Not.ContainKey(Peer.ServerStepsVariable));
+        using var fast = new Peer("host", run, journal, []) { Headless = true, FastClock = true };
+        fast.SetEnvironment(variables, new Dictionary<string, string> { ["OTHER"] = "1" });
+        Assert.That(variables[Peer.ServerStepsVariable], Is.EqualTo("120"));
+        Assert.That(variables["OTHER"], Is.EqualTo("1"));
+    }
+
+    [Test]
+    public void TheReportAndTheDashboardNameTheFasterClock()
+    {
+        JsonObject environment = [];
+        Run.DescribeMode(environment, headless: true);
+        Assert.That(environment.ContainsKey("server_clock"), Is.False);
+        Run.DescribeMode(environment, headless: true, fastClock: true);
+        Assert.That((string?)environment["server_clock"], Does.Contain("--fast-clock").And.Contain("120"));
+        var status = new RunStatus();
+        status.Describe("My Mod", headless: true);
+        Assert.That((bool)status.Snapshot()["fast_clock"]!, Is.False);
+        status.Describe("My Mod", headless: true, fastClock: true);
+        Assert.That((bool)status.Snapshot()["fast_clock"]!, Is.True);
+    }
+
+    [Test]
     public void TheReportSaysThatTheRunWasHeadless()
     {
         JsonObject environment = new() { ["suite"] = "s" };
