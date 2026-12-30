@@ -753,8 +753,10 @@ start.
 
 `--port <n>` also serves a live dashboard of the run at `http://127.0.0.1:<n>/` (`http://localhost:<n>/` on Windows),
 on this machine only: the phase, each game, each suite with its cases and the running one's time, everything the run
-printed, and the result. With several suites, each can be folded; until you scroll or click the list, it opens the
-active suite and keeps the running case in view. The runner prints the link and opens no browser tab, nor the issue
+printed, and the result. The cases of every selected suite are listed from the start of the run, before any game is
+ready, as NOT RUN until they start; a suite whose cases cannot be listed that early gets a warning in the output and
+shows them once its games are ready. With several suites, each can be folded; until you scroll or click the list, it
+opens the active suite and keeps the running case in view. The runner prints the link and opens no browser tab, nor the issue
 link at the end; an agent that drives a run shows the page if it wants to. `/api/status` returns the same state as
 JSON. The server stops with the runner, and an open page keeps the last state it got; it reloads when a new run serves
 the same port, so a page left open follows run after run. To keep it at one address without passing `--port` each
