@@ -116,7 +116,7 @@ public class DashboardTests
         status.Describe("My Mod");
         status.Print("out", "hello");
         var port = FreePort();
-        var dashboard = Dashboard.Start(port, status);
+        var dashboard = Program.StartDashboard(Options.Parse([]), port.ToString(), null, status, new StringWriter())!;
         try
         {
             Assert.That(dashboard.Url, Is.EqualTo($"http://{(OperatingSystem.IsWindows() ? "localhost" : "127.0.0.1")}:{port}/"));
@@ -153,7 +153,7 @@ public class DashboardTests
         using var http = new HttpClient();
         async Task<string> RunIdOf(RunStatus status)
         {
-            var dashboard = Dashboard.Start(port, status);
+            var dashboard = StartOnExplicitPort(port, status);
             try
             {
                 status.Abort("PASS", "done", 0);
@@ -275,19 +275,45 @@ public class DashboardTests
         Assert.That(output.ToString(), Does.StartWith("Warning:").And.Contain("192.0.2.1").And.Not.Contain("Dashboard: http"));
     }
 
+    private static Dashboard StartOnExplicitPort(int port, RunStatus status) =>
+        Program.StartDashboard(Options.Parse(["--port", port.ToString()]), null, null, status, new StringWriter())!;
+
     [Test]
-    public void APortInUseIsASetupError()
+    public async Task EnvironmentPortHeldByAnotherServiceIsAWarning()
+    {
+        using var service = new TcpListener(IPAddress.Loopback, 0);
+        service.Start();
+        var port = ((IPEndPoint)service.LocalEndpoint).Port;
+        var output = new StringWriter();
+        await using var dashboard = Program.StartDashboard(Options.Parse([]), port.ToString(), null, new RunStatus(), output);
+        Assert.That(dashboard, Is.Null);
+        Assert.That(output.ToString(), Does.StartWith("Warning:").And.Contain($"LIVETESTS_PORT={port}"));
+    }
+
+    [Test]
+    public async Task BusyEnvironmentPortWarnsAndSkipsTheDashboard()
     {
         var port = FreePort();
-        var first = Dashboard.Start(port, new RunStatus());
-        try
-        {
-            Assert.Throws<SetupException>(() => Dashboard.Start(port, new RunStatus()));
-        }
-        finally
-        {
-            first.DisposeAsync().AsTask().Wait();
-        }
+        await using var first = StartOnExplicitPort(port, new RunStatus());
+        var output = new StringWriter();
+        await using var dashboard = Program.StartDashboard(Options.Parse([]), port.ToString(), null, new RunStatus(), output);
+        Assert.That(dashboard, Is.Null);
+        Assert.That(output.ToString(), Does.StartWith("Warning:").And.Contain($"LIVETESTS_PORT={port}")
+            .And.Contain("without the dashboard").And.Not.Contain("Dashboard: http"));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task BusyExplicitPortFailsSetupEvenWithAnEnvironmentPort(bool variableSet)
+    {
+        var port = FreePort();
+        await using var first = StartOnExplicitPort(port, new RunStatus());
+        var output = new StringWriter();
+        var options = Options.Parse(["--port", port.ToString()]);
+        var e = Assert.Throws<SetupException>(() =>
+            Program.StartDashboard(options, variableSet ? port.ToString() : null, null, new RunStatus(), output));
+        Assert.That(e!.Message, Does.Contain(port.ToString()).And.Contain("--port").And.Not.Contain("LIVETESTS_PORT"));
+        Assert.That(output.ToString(), Is.Empty);
     }
 
     // Windows' HTTP service refuses a name it does not serve itself: 400, then it closes the connection. Where a network

@@ -803,7 +803,8 @@ opens the active suite and keeps the running case in view. The runner prints the
 link at the end; an agent that drives a run shows the page if it wants to. `/api/status` returns the same state as
 JSON. The server stops with the runner, and an open page keeps the last state it got; it reloads when a new run serves
 the same port, so a page left open follows run after run. To keep it at one address without passing `--port` each
-time, set the `LIVETESTS_PORT` environment variable on your machine; `--port` still wins.
+time, set the `LIVETESTS_PORT` environment variable on your machine. If that port is busy, the runner
+warns and continues without the dashboard. An explicit `--port` takes precedence and stops setup if the port is busy.
 
 `--dashboard-host <address>` serves the dashboard at another address of this computer instead, so that another device
 can watch the run, for example over a VPN: `--port 7373 --dashboard-host 10.0.0.3` serves `http://10.0.0.3:7373/`, and
