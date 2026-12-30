@@ -341,6 +341,7 @@ internal abstract partial class MultiplayerSuite(Peer hostPeer, Peer clientPeer,
     {
         var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
         string? last = null;
+        var looks = new Looks();
         while (true)
         {
             var pair = new[] { await host.SnapshotAsync(ct), await client.SnapshotAsync(ct) };
@@ -362,7 +363,7 @@ internal abstract partial class MultiplayerSuite(Peer hostPeer, Peer clientPeer,
             }
             if (DateTime.UtcNow >= deadline)
                 throw new TimeoutException("Peers did not converge: " + last);
-            await Task.Delay(500, ct);
+            await looks.NextAsync(ct);
         }
     }
 
@@ -377,11 +378,12 @@ internal abstract partial class MultiplayerSuite(Peer hostPeer, Peer clientPeer,
         var peer = index == 0 ? host : client;
         var snapshot = pair[index];
         var deadline = DateTime.UtcNow.AddSeconds(HostTracesSeconds);
+        var looks = new Looks();
         // Multiplayer marks the session desynced before it opens the desync window, which the test mod reads.
         while (snapshot["desync"] is not JsonObject desync || (DesyncTraces && (bool?)desync["host_traces_received"] != true))
         {
             if (DateTime.UtcNow >= deadline) break;
-            await Task.Delay(500, ct);
+            await looks.NextAsync(ct);
             snapshot = await peer.SnapshotAsync(ct);
         }
         if (snapshot["desync"] is not JsonObject found)
@@ -483,6 +485,7 @@ internal abstract partial class MultiplayerSuite(Peer hostPeer, Peer clientPeer,
     {
         var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
         var pauseDeadline = DateTime.UtcNow.AddSeconds(Math.Min(PauseGraceSeconds, timeoutSeconds));
+        var looks = new Looks();
         while (true)
         {
             var remaining = Math.Max(1, (int)Math.Ceiling((deadline - DateTime.UtcNow).TotalSeconds));
@@ -493,7 +496,7 @@ internal abstract partial class MultiplayerSuite(Peer hostPeer, Peer clientPeer,
                 if (DateTime.UtcNow >= pauseDeadline)
                     throw new CaseFailure($"WaitState compares a paused game, but it runs on the {string.Join(" and the ", running)}; "
                         + "pause before comparing state: " + Acceptance.Show(snapshots));
-                await Task.Delay(500, ct);
+                await looks.NextAsync(ct);
                 continue;
             }
             var pair = new[]
@@ -516,7 +519,7 @@ internal abstract partial class MultiplayerSuite(Peer hostPeer, Peer clientPeer,
                 last = "condition not met: " + pair[0].ToJsonString();
             if (DateTime.UtcNow >= deadline)
                 throw new CaseFailure("Peer state did not converge: " + last);
-            await Task.Delay(500, ct);
+            await looks.NextAsync(ct);
         }
     }
 }

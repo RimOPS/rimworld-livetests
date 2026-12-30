@@ -309,10 +309,11 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
     protected async Task Until(Func<Task<bool>> probe, int timeoutSeconds, string failure)
     {
         var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
+        var looks = new Looks();
         while (!await probe())
         {
             if (DateTime.UtcNow >= deadline) throw new TimeoutException(failure);
-            await Task.Delay(500, ct);
+            await looks.NextAsync(ct);
         }
     }
 

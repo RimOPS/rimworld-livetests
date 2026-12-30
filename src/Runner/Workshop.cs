@@ -108,6 +108,7 @@ internal sealed class SteamWorkshop(GameInstall game, string stateDir) : IWorksh
                     foreach (var id in pending.Keys) failed[id] = $"the download made no progress for {Stall.TotalMinutes:0} minutes";
                     break;
                 }
+                // Not with Looks: a download takes far longer, and Steam reports its progress in between.
                 await Task.Delay(500, ct);
             }
         }
