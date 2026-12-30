@@ -16,7 +16,7 @@ self-contained file per OS, with the mods under test inside.
 | Path | What it is |
 |---|---|
 | `src/Runner` | The runner: finds the game, stages mods, starts the games, runs a suite, writes the report |
-| `src/TestMod` | The test mod's generic actions: snapshot, time control, spawn, name, new map, caravan, send caravan, name world object, incident, dialog, view, select, right click, press, invoke, designate, inspect, state, GUI changes (gizmos, windows, inspect tabs), mod settings, save and load |
+| `src/TestMod` | The test mod's generic actions: snapshot, time control, spawn, name, new map, caravan, send caravan, name world object, incident, dialog, trader, trade, view, select, right click, press, invoke, designate, inspect, state, GUI changes (gizmos, windows, inspect tabs), mod settings, save and load |
 | `modules/multiplayer` | Two games running [Multiplayer](https://github.com/rwmt/Multiplayer): hosting, joining, several colonies, the Dialogs button, the arbiter, config sync, session state, save/reload, rejoin and warm join through join points |
 | `build/LiveTests.proj` | Builds a repo's runner and test mod, and its downloads (`Bundle`) |
 | `wrapper/livetests-wrapper.targets` | The wrapper a repo checks in |
@@ -339,6 +339,52 @@ await FireIncident(host, "ResourcePodCrash");
 await WaitPair(p => p.All(s => s["letters"]!.AsArray().Any(l => (string?)l!["def"] == "PositiveEvent")));
 ```
 
+`trader` brings a named trader for both players through the game's own incident, in a synchronized command. `kind` is a
+`TraderKindDef`: an orbital one, such as `Orbital_BulkGoods`, comes as a ship, any other, such as
+`Caravan_Outlander_BulkGoods`, as a caravan that walks in from the map's edge. `stock` tops up what the trader has of a
+def to at least a count, so a case does not depend on what the game gave it. The name is then the ship, or the caravan's
+trader, a named pawn like any other. A kind that cannot come fails the action with those that can.
+
+`trade` takes one step of a trade, from the interface of the player who asks:
+
+- with `negotiator`, a named colonist is ordered to the trader through the right-click menu's own option. For a ship,
+  `console` names the comms console to call it from. The trade opens once the colonist is there;
+- with `counts`, it sets how many of each def to buy (more than 0) or sell (less than 0);
+- with `accept`, it accepts the deal, which closes the trade. A deal without counts closes it too, and moves nothing.
+
+Counts and the deal go through what the trade window calls, so nothing has to be drawn. The snapshot's `trades` list the
+open ones, each with its `trader`, `negotiator` and `counts`. With the multiplayer module `OpenTradeAsync`,
+`SetTradeCountsAsync` and `AcceptTradeAsync` take the steps and wait until both games have them, and either player can
+take each step. The state groups `traders`, a trader's goods, and `items`, what the colonies have of a def and where each
+stack is, then compare both sides of the deal:
+
+```csharp
+await host.RequestAsync("colonist", "spawned", new JsonObject { ["name"] = "negotiator", ["work"] = new JsonArray("Warden") }, ct);
+await host.RequestAsync("spawn", "spawned", new JsonObject { ["name"] = "table", ["def"] = "Table1x2c" }, ct);
+await host.RequestAsync("spawn", "spawned", new JsonObject
+{
+    ["name"] = "silver", ["def"] = "Silver", ["count"] = 500, ["near"] = "table",  // in the home area the table makes
+}, ct);
+await BringTrader(client, "trader", "Caravan_Outlander_BulkGoods", stock: ("Steel", 100));
+await OpenTradeAsync(client, "negotiator", "trader");
+await SetTradeCountsAsync(client, "trader", ("Steel", 50));
+await AcceptTradeAsync(client, "trader");  // "paid": 133
+await WaitState(new JsonObject { ["traders"] = new JsonArray("trader"), ["items"] = new JsonArray("Steel", "Silver") },
+    s => (int?)s["items"]!["Steel"]!["count"] == 50);
+```
+
+Things to know about trades:
+
+- The negotiator must be capable of social work, such as a colonist made with the work type `Warden`.
+- The colony pays with, and sells, only what the game lets a player sell: for a caravan what lies in the home area or a
+  storage, for a ship what lies near a powered orbital trade beacon. `spawn` puts a stack of `count` items near a named
+  thing with `near`.
+- A comms console and a beacon spawned with `powered` take power only once the game has run, after about 200
+  ticks. Until then the action fails with `Cannot use: No power`, or names the missing beacon.
+- What a ship sold comes in a drop pod. `items` counts it at once, with the pod in `held_by`; it lies on the ground some
+  hundred ticks later.
+- The first trade with a ship also opens the game's hint about beacons in both games, a `Dialog_MessageBox`.
+
 With the multiplayer module the snapshot's `dialogs_button` lists each group on that player's colonist bar, a map or a
 caravan, with what Multiplayer's Dialogs button under it offers: open sessions such as a caravan split. A group without
 options has no button, and a spectator has no groups. `dialogs_button` is null while the game is not playing, and with a
@@ -565,8 +611,8 @@ await RunPairUntil(p => p.All(v => (int?)v["game_tick"] >= start + 2500));
 `snapshot` reports each game's session, view, windows and letters, `inspect` the named things and the map's counts, and
 `state` the groups a case asks for: area cells around a named thing, work priorities, bills in order (load ID, suspended, repeat settings),
 designations, current jobs (def, load ID, targets, and the queued targets and counts that hold a bill job's
-ingredients), named world objects, and map, game or world components by full type name, saved through `Scribe`. With the
-multiplayer module, `WaitState` compares the groups on both peers and fails with the entries that differ, such as `bills.stove[0].suspended:
+ingredients), named world objects, traders' goods, the colonies' items, and map, game or world components by full type name,
+saved through `Scribe`. With the multiplayer module, `WaitState` compares the groups on both peers and fails with the entries that differ, such as `bills.stove[0].suspended:
 host false, client true`. The groups are only comparable while the game is paused: the two reports are taken one after
 the other, so a running game is at a different tick on each peer. If the world or a map still runs on either peer 10
 seconds in, `WaitState` fails naming the peer. After a case suspends the bill of a stove from the client:

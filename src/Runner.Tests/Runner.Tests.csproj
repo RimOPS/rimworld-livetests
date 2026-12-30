@@ -22,5 +22,6 @@
     <Compile Include="../TestMod/LabelledOptions.cs" Link="TestMod/LabelledOptions.cs" />
     <Compile Include="../TestMod/RememberedScan.cs" Link="TestMod/RememberedScan.cs" />
     <Compile Include="../TestMod/StackFrames.cs" Link="TestMod/StackFrames.cs" />
+    <Compile Include="../TestMod/TradeCounts.cs" Link="TestMod/TradeCounts.cs" />
   </ItemGroup>
 </Project>
