@@ -19,7 +19,8 @@ jobs:
     timeout-minutes: 15
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macos.yml runs separately so runner shortages cannot block CI.
+        os: [ubuntu-latest, windows-latest]
       fail-fast: false
     steps:
     - name: Checkout repository
