@@ -22,11 +22,13 @@ public class SuiteTests
     [TearDown]
     public void TearDown() => Directory.Delete(root, recursive: true);
 
-    private string Mod(string dir, string packageId, string version = "1.7")
+    private string Mod(string dir, string packageId, params string[] versions)
     {
         Directory.CreateDirectory(Path.Combine(dir, "About"));
+        if (versions.Length == 0) versions = ["1.7"];
+        var supported = string.Concat(versions.Select(v => $"<li>{v}</li>"));
         File.WriteAllText(Path.Combine(dir, "About", "About.xml"),
-            $"<ModMetaData><packageId>{packageId}</packageId><supportedVersions><li>{version}</li></supportedVersions></ModMetaData>");
+            $"<ModMetaData><packageId>{packageId}</packageId><supportedVersions>{supported}</supportedVersions></ModMetaData>");
         return dir;
     }
 
@@ -75,6 +77,40 @@ public class SuiteTests
         Assert.That(e!.Message, Does.Contain("not for RimWorld 1.7"));
         Mod(Path.Combine(game.WorkshopDir!, "222"), "a");
         Assert.That((await Resolver([]).ResolveAsync(Needs("a"), CancellationToken.None))[0].FolderName, Is.EqualTo("222"));
+    }
+
+    [Test]
+    public void RefusedCopyListsItsVersionsAndPointsToThePort()
+    {
+        game = game with { Version = "1.7.5028 rev893" };
+        var path = Mod(Path.Combine(game.WorkshopDir!, "111"), "a", "1.4", "1.6");
+        const string port = "1.7 port: https://github.com/owner/a/pull/118";
+        var e = Assert.ThrowsAsync<SetupException>(() =>
+            Resolver([]).ResolveAsync([new("a", "A", port)], CancellationToken.None));
+
+        Assert.That(e!.Message, Does.StartWith("These mods are needed but not usable").And.Contain(port));
+        Assert.That(e.Message, Does.Contain($"installed at {path}").And.Contain("1.4, 1.6").And.Contain(game.Version));
+        Assert.That(e.Message, Does.Contain("--mod").And.Not.Contain("Subscribe"));
+    }
+
+    [Test]
+    public void MissingModKeepsItsSetupMessage()
+    {
+        var e = Assert.ThrowsAsync<SetupException>(() => Resolver([]).ResolveAsync(Needs("b"), CancellationToken.None));
+        Assert.That(e!.Message, Is.EqualTo("These mods are needed but not installed for this game version:\n"
+            + "  b (b): https://example.invalid/b\nSubscribe to them on the Steam Workshop, or pass a mod folder with --mod."));
+    }
+
+    [Test]
+    public void OnlyMissingModsGetSubscriptionAdvice()
+    {
+        Mod(Path.Combine(game.ModsDir, "a"), "a", "");
+        var e = Assert.ThrowsAsync<SetupException>(() => Resolver([]).ResolveAsync(Needs("b", "a"), CancellationToken.None));
+        var sections = e!.Message.Split("\n\n");
+        Assert.That(sections, Has.Length.EqualTo(2));
+        Assert.That(sections[0], Does.Contain("https://example.invalid/a").And.Contain("no supported versions")
+            .And.Contain("--mod").And.Not.Contain("Subscribe"));
+        Assert.That(sections[1], Does.Contain("https://example.invalid/b").And.Contain("Subscribe"));
     }
 
     [Test]
@@ -230,6 +266,7 @@ public class SuiteTests
 
         var e = Assert.ThrowsAsync<SetupException>(() => resolver.ResolveAsync([new("a", "A", Workshop + "1")], CancellationToken.None));
         Assert.That(e!.Message, Does.Contain("not for RimWorld 1.7"));
+        Assert.That(e.Message, Does.Contain("1.6").And.Not.Contain("Subscribe"));
         Assert.That((await resolver.ResolveAsync([new("a", "A", Workshop + "1", AnyGameVersion: true)], CancellationToken.None))[0]
             .FolderName, Is.EqualTo("1"));
     }
