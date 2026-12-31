@@ -9,8 +9,9 @@
       LiveTestsModules       modules to compile in, such as multiplayer, separated by ,
       LiveTestsExecutable    the runner's name, such as multiplayer-livetests
       LiveTestsArtifacts     where builds and the bundle go
-      LiveTestsMods          mod folders that replace the manifest's entries, separated by ,: the repo's own mods
+      LiveTestsMods          mod folders that replace the manifest's entries: the repo's own mods
                              (packaged, required by Bundle), or a local build of a pinned mod
+                             Command line: '-p:LiveTestsMods="<a>;<b>"'. Environment: <a>,<b> or <a>;<b>.
       LiveTestsStamp         for Bundle: version stamp in the download names
       LiveTestsOutput        for Bundle: where the downloads go
       LiveTestsDownloadName  for Bundle: download name prefix, such as Multiplayer-livetests
@@ -59,9 +60,13 @@
     </ReadLinesFromFile>
     <PropertyGroup>
       <MultiplayerAssemblies>$(MultiplayerDir)/1.7/AssembliesCustom</MultiplayerAssemblies>
-      <!-- The bundle embeds the Multiplayer the test mod was built against, even if a floating pin moved since. -->
-      <ModArgs>$(ModArgs) --mod "$(MultiplayerDir)"</ModArgs>
     </PropertyGroup>
+    <!-- Keep the resolved pin for bundle, unless fetch returned a folder already supplied by the caller. -->
+    <ItemGroup>
+      <ResolvedMultiplayer Include="$(MultiplayerDir)" />
+      <ResolvedMultiplayer Remove="@(LocalMod)" MatchOnMetadata="FullPath" MatchOnMetadataOptions="PathLike" />
+      <LocalMod Include="@(ResolvedMultiplayer)" />
+    </ItemGroup>
     <Message Importance="high" Text="Test mod builds against $(MultiplayerAssemblies)" />
   </Target>
 
