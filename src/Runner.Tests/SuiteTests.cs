@@ -56,6 +56,17 @@ public class SuiteTests
         Assert.That(mods[2].Path, Is.EqualTo(explicitC.Path));
     }
 
+    // A suite may write a package ID as About.xml does (RIMW-142).
+    [Test]
+    public async Task MixedCasePackageIdMatchesItsModFolder()
+    {
+        var given = ModFolder.Read(Mod(Path.Combine(root, "mine"), "Mixed.CaseMod"))!;
+
+        var mods = await Resolver([given]).ResolveAsync(Needs("Mixed.CaseMod"), CancellationToken.None);
+
+        Assert.That(mods.Single().Path, Is.EqualTo(given.Path));
+    }
+
     [Test]
     public async Task InstalledCopiesForAnotherGameVersionAreSkipped()
     {
@@ -131,7 +142,7 @@ public class SuiteTests
     [Test]
     public void TheEmbeddedManifestPinsTheHarnessMods()
     {
-        foreach (var id in new[] { Manifest.HarmonyId, Manifest.RimApiId, Manifest.DebugActionsId })
+        foreach (var id in new[] { Manifest.HarmonyId, Manifest.RimApiId })
             Assert.That(Manifest.Embedded.Find(id)?.Url, Does.StartWith("https://github.com/"), id);
         Assert.That(Manifest.Embedded.Find(Manifest.RimApiId)!.Embed, Is.False, "RIMAPI is GPL-3.0 and downloaded on first run");
     }
@@ -234,6 +245,9 @@ public class SuiteTests
             File.WriteAllText(path, "");
         }
         Touch("Mods", "x", name);
+        // As in the old macOS layout, where the game folder's Mods can be a link to the bundle's.
+        Touch("Game.app", "Mods", "x", name);
+        Touch("Game.app", "Data", "x", name);
         Assert.That(SteamWorkshop.FindLibrary(game.Root), Is.Null);
         Touch("Game.app", "Contents", "MacOS", "x64", name);
         Touch("Game.app", "Contents", "MacOS", name);

@@ -1,3 +1,5 @@
+using System.Net;
+
 namespace LiveTests.Runner;
 
 internal sealed class Options
@@ -28,11 +30,21 @@ internal sealed class Options
                                  <package ID>:<class> for a mod with several Mod classes); repeat for more mods
           --test-mod <dir>       test mod folder (default: the one built into this program)
           --work-dir <dir>       where downloads, state and results go (default: a per-user folder)
+          --headless             start the games without windows: for a computer without a monitor, where games with
+                                 windows run too slowly. Not faster otherwise, and each game uses more than twice the
+                                 CPU time. Cases that need a drawn window are BLOCKED
+          --fast-clock           with --headless: twice as many steps per second in Multiplayer games. Not for a suite
+                                 about pausing, joining or async time, and no replacement for a run without it
           --keep-open            leave the games running afterwards; run `{exe} cleanup` when done
           --no-open              do not open the results folder at the end (never opened when output is
                                  redirected; links are only printed)
           --port <n>             serve a live dashboard of the run at http://127.0.0.1:<n>/ (localhost on
                                  Windows) while it runs (default: the LIVETESTS_PORT environment variable, if set)
+          --dashboard-host <address>
+                                 serve that dashboard at this IPv4 address of this computer instead, such as its VPN
+                                 address, so that another device can watch the run (default: the LIVETESTS_HOST
+                                 environment variable, if set). The page has no password: whoever reaches the address
+                                 can read the run's status and log
           --verbose              show stack traces for unexpected errors
 
         Build commands:
@@ -55,6 +67,12 @@ internal sealed class Options
     public string? Out { get; private set; }
     public string? PackageId { get; private set; }
     public int? Port { get; private set; }
+    /// <summary>The address given with --dashboard-host.</summary>
+    public IPAddress? Host { get; private set; }
+    /// <summary>Start every game without a window: --headless.</summary>
+    public bool Headless { get; private set; }
+    /// <summary>Let the hosting game's server hand out twice as many steps per second: --fast-clock.</summary>
+    public bool FastClock { get; private set; }
     public bool KeepOpen { get; private set; }
     public bool NoOpen { get; private set; }
     public bool Verbose { get; private set; }
@@ -86,16 +104,21 @@ internal sealed class Options
                 case "--work-dir": o.WorkDir = Value(); break;
                 case "--out": o.Out = Value(); break;
                 case "--port": o.Port = CheckedPort(Value(), "--port"); break;
+                case "--dashboard-host": o.Host = CheckedHost(Value(), "--dashboard-host"); break;
+                case "--headless": o.Headless = true; break;
+                case "--fast-clock": o.FastClock = true; break;
                 case "--keep-open": o.KeepOpen = true; break;
                 case "--no-open": o.NoOpen = true; break;
                 case "--verbose": o.Verbose = true; break;
                 case "-h" or "--help": o.Help = true; break;
-                case var id when o.Command == "fetch" && o.PackageId == null && !id.StartsWith('-'): o.PackageId = id; break;
+                case var id when o.Command == "fetch" && o.PackageId == null && !id.StartsWith('-'): o.PackageId = PackageIds.Normalize(id); break;
                 default: throw new SetupException("Unknown argument: " + args[i]);
             }
         }
         if (o.SuiteNames.Count > 0 && o.SelectSuites(suites ?? Suites.All).Count > 1 && o.KeepOpen)
             throw new SetupException("--keep-open works with one suite: the next suite needs the Mods folder back.");
+        if (o.FastClock && !o.Headless)
+            throw new SetupException("--fast-clock needs --headless: games with windows can't keep up with it.");
         if (o.Command == "bundle" && (o.Out == null || o.TestMod == null))
             throw new SetupException("bundle needs --out and --test-mod");
         if (o.Command == "fetch" && o.PackageId == null)
@@ -112,6 +135,25 @@ internal sealed class Options
     /// </summary>
     public int? DashboardPort(string? variable) =>
         Port ?? (string.IsNullOrWhiteSpace(variable) ? null : CheckedPort(variable.Trim(), PortVariable));
+
+    /// <summary>The environment variable that gives the dashboard's address when --dashboard-host does not.</summary>
+    public const string HostVariable = "LIVETESTS_HOST";
+
+    /// <summary>
+    /// The address the dashboard listens on: --dashboard-host, else <paramref name="variable"/>, the value of
+    /// LIVETESTS_HOST. Null keeps it on this machine only.
+    /// </summary>
+    public IPAddress? DashboardHost(string? variable) =>
+        Host ?? (string.IsNullOrWhiteSpace(variable) ? null : CheckedHost(variable.Trim(), HostVariable));
+
+    // One computer's IPv4 address, written in full: .NET also reads 10.1 as 10.0.0.1. Not a name, which could stand for
+    // another address than the one meant, and not 0.x.x.x, a multicast or the broadcast address.
+    private static IPAddress CheckedHost(string value, string source) =>
+        IPAddress.TryParse(value, out var address) && address.ToString() == value
+            && address.GetAddressBytes() is { Length: 4 } bytes && bytes[0] is > 0 and < 224
+            ? address
+            : throw new SetupException($"{source} needs one IPv4 address of this computer, such as 10.0.0.3, not {value}. "
+                + "Without it the dashboard stays on this machine only.");
 
     private static int CheckedPort(string value, string source) =>
         int.TryParse(value, out var port) && port is > 0 and < 65536 ? port
