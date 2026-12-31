@@ -29,17 +29,19 @@ internal sealed record ModFolder(string Path, string PackageId, string Name, str
     }
 
     /// <summary>Whether About.xml lists the game's major.minor version, as RimWorld checks it.</summary>
-    public bool Supports(string gameVersion)
+    public bool Supports(string gameVersion, out string[] versions)
     {
         var wanted = string.Join('.', gameVersion.Split('.', ' ').Take(2));
         try
         {
             var root = XDocument.Load(System.IO.Path.Combine(Path, "About", "About.xml")).Root!;
-            return root.Elements().Where(e => e.Name.LocalName.Equals("supportedVersions", StringComparison.OrdinalIgnoreCase))
-                .Elements().Any(e => e.Value.Trim() == wanted);
+            versions = root.Elements().Where(e => e.Name.LocalName.Equals("supportedVersions", StringComparison.OrdinalIgnoreCase))
+                .Elements().Select(e => e.Value.Trim()).ToArray();
+            return versions.Contains(wanted);
         }
         catch (Exception e) when (e is System.Xml.XmlException or IOException)
         {
+            versions = [];
             return false;
         }
     }
