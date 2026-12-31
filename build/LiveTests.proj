@@ -11,7 +11,8 @@
       LiveTestsArtifacts     where builds and the bundle go
       LiveTestsMods          mod folders that replace the manifest's entries: the repo's own mods
                              (packaged, required by Bundle), or a local build of a pinned mod
-                             Command line: '-p:LiveTestsMods="<a>;<b>"'. Environment: <a>,<b> or <a>;<b>.
+                             Bash: '-p:LiveTestsMods="<a>;<b>"'. Windows PowerShell 5.1 or cmd: "-p:LiveTestsMods=<a>%3B<b>".
+                             Environment: <a>,<b> or <a>;<b>.
       LiveTestsStamp         for Bundle: version stamp in the download names
       LiveTestsOutput        for Bundle: where the downloads go
       LiveTestsDownloadName  for Bundle: download name prefix, such as Multiplayer-livetests
@@ -38,7 +39,9 @@
 
   <ItemGroup>
     <!-- A property function's result comes back escaped, so its ; would not split the list without Unescape. -->
-    <LocalMod Include="$([MSBuild]::Unescape($(LiveTestsMods.Replace(',', ';'))))" />
+    <ModFolder Include="$([MSBuild]::Unescape($(LiveTestsMods.Replace(',', ';'))))" />
+    <!-- A trailing backslash escapes the closing quote of a mod argument on Windows. -->
+    <LocalMod Include="@(ModFolder->TrimEnd('/')->TrimEnd('\'))" />
   </ItemGroup>
 
   <Target Name="CheckInputs">
