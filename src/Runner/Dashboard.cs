@@ -84,7 +84,7 @@ internal sealed class Dashboard : IAsyncDisposable
             if (address != null && !IsOnThisComputer(address)) return Missing(address, warnings);
             if (portFromEnvironment && PortInUse(e.ErrorCode))
             {
-                warnings.WriteLine($"Warning: {Options.PortVariable}={port} is in use at {host}. "
+                warnings.WriteLine($"Warning: {Options.PortVariable}={port} is in use or reserved at {host}. "
                     + $"Change or unset {Options.PortVariable}. The run goes on without the dashboard.");
                 return null;
             }

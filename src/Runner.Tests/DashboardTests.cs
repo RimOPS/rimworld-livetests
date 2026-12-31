@@ -299,7 +299,7 @@ public class DashboardTests
         await using var dashboard = Program.StartDashboard(Options.Parse([]), port.ToString(), null, new RunStatus(), output);
         Assert.That(dashboard, Is.Null);
         Assert.That(output.ToString(), Does.StartWith("Warning:").And.Contain($"LIVETESTS_PORT={port}")
-            .And.Contain("without the dashboard").And.Not.Contain("Dashboard: http"));
+            .And.Contain("in use or reserved").And.Contain("without the dashboard").And.Not.Contain("Dashboard: http"));
     }
 
     [TestCase(false)]
