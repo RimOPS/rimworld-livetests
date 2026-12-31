@@ -38,24 +38,6 @@ internal sealed class Dashboard : IAsyncDisposable
         loop = Task.Run(LoopAsync);
     }
 
-    /// <summary>
-    /// As <see cref="Start"/>, but null, with a warning that names the address, when <paramref name="address"/> is not on
-    /// this computer now, for example because the VPN is off: the run goes on without the dashboard.
-    /// </summary>
-    public static Dashboard? TryStart(int port, IPAddress? address, RunStatus status, TextWriter warnings)
-    {
-        if (address != null && !IsOnThisComputer(address)) return Missing(address, warnings);
-        try
-        {
-            return Start(port, status, address);
-        }
-        // The address can go away between the check and the start.
-        catch (SetupException) when (address != null && !IsOnThisComputer(address))
-        {
-            return Missing(address, warnings);
-        }
-    }
-
     private static Dashboard? Missing(IPAddress address, TextWriter warnings)
     {
         warnings.WriteLine($"Warning: this computer does not have the address {address} now, so the run goes on without the "
@@ -64,7 +46,7 @@ internal sealed class Dashboard : IAsyncDisposable
     }
 
     // Any free port: this asks for the address alone, whatever uses the dashboard's port. Only a missing address counts;
-    // any other trouble is for Start to meet and report.
+    // any other trouble is for TryStart to meet and report.
     private static bool IsOnThisComputer(IPAddress address)
     {
         using var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
@@ -79,9 +61,11 @@ internal sealed class Dashboard : IAsyncDisposable
         }
     }
 
-    /// <param name="address">The address to listen on, and no other; null for this machine only.</param>
-    public static Dashboard Start(int port, RunStatus status, IPAddress? address = null)
+    /// <summary>A missing address or a busy port from LIVETESTS_PORT leaves the run without a dashboard.</summary>
+    public static Dashboard? TryStart(int port, IPAddress? address, RunStatus status, TextWriter warnings, bool portFromEnvironment)
     {
+        if (address != null && !IsOnThisComputer(address)) return Missing(address, warnings);
+
         // By default loopback only. Windows' HTTP service lets a user without administrator rights take localhost only;
         // .NET's own listener elsewhere binds localhost to ::1 alone, which a client that resolves localhost to
         // 127.0.0.1 misses.
@@ -96,15 +80,30 @@ internal sealed class Dashboard : IAsyncDisposable
         catch (HttpListenerException e)
         {
             listener.Close();
-            throw new SetupException(address == null
-                ? $"Could not serve the dashboard on port {port}: {e.Message.TrimEnd('.')}. Choose another --port."
-                : $"Could not serve the dashboard at {url}: {e.Message.TrimEnd('.')}. "
-                    + (OperatingSystem.IsWindows() && e.ErrorCode == AccessDenied
-                        ? AllowAddress(url, $@"{Environment.UserDomainName}\{Environment.UserName}")
-                        : "Choose another --port."));
+            // The address can go away between the check and the start.
+            if (address != null && !IsOnThisComputer(address)) return Missing(address, warnings);
+            if (portFromEnvironment && PortInUse(e.ErrorCode))
+            {
+                warnings.WriteLine($"Warning: {Options.PortVariable}={port} is in use or reserved at {host}. "
+                    + $"Change or unset {Options.PortVariable}. The run goes on without the dashboard.");
+                return null;
+            }
+
+            var target = address == null ? $"on port {port}" : $"at {url}";
+            var source = portFromEnvironment ? $" ({Options.PortVariable})" : "";
+            var advice = address != null && OperatingSystem.IsWindows() && e.ErrorCode == AccessDenied
+                ? AllowAddress(url, $@"{Environment.UserDomainName}\{Environment.UserName}")
+                : portFromEnvironment ? $"Change or unset {Options.PortVariable}." : "Choose another --port.";
+            throw new SetupException($"Could not serve the dashboard {target}{source}: {e.Message.TrimEnd('.')}. {advice}");
         }
         return new Dashboard(listener, status, host, url);
     }
+
+    // A socket bind reports the platform's native EADDRINUSE. A prefix already registered with HttpListener
+    // gives a sharing violation (32) or an existing registration (183) on Windows, and 400 on the managed listener.
+    private static bool PortInUse(int code) =>
+        code == new SocketException((int)SocketError.AddressAlreadyInUse).NativeErrorCode
+        || (OperatingSystem.IsWindows() ? code is 32 or 183 : code == 400);
 
     // Windows' ERROR_ACCESS_DENIED: the address is not allowed for this user; another port would not be either.
     private const int AccessDenied = 5;

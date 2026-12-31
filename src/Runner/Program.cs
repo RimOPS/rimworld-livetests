@@ -122,8 +122,8 @@ public static class Program
     }
 
     /// <summary>
-    /// The run's dashboard, with its link printed. Null when no port asks for one, or when the chosen address is not on
-    /// this computer now, which prints a warning; the run goes on without it.
+    /// The run's dashboard, with its link printed. Null when no port asks for one, or with a warning when the address
+    /// is missing or the port from LIVETESTS_PORT is busy.
     /// </summary>
     internal static Dashboard? StartDashboard(Options options, string? portVariable, string? hostVariable, RunStatus status,
         TextWriter output)
@@ -131,7 +131,8 @@ public static class Program
         if (options.DashboardPort(portVariable) is not { } port)
             return options.Host == null ? null
                 : throw new SetupException($"--dashboard-host needs --port or the {Options.PortVariable} environment variable.");
-        var dashboard = Dashboard.TryStart(port, options.DashboardHost(hostVariable), status, output);
+        var dashboard = Dashboard.TryStart(port, options.DashboardHost(hostVariable), status, output,
+            portFromEnvironment: options.Port == null);
         // A link only: the runner opens no browser tab. A person clicks it; an agent decides whether to show it.
         if (dashboard != null) output.WriteLine($"Dashboard: {dashboard.Url}");
         return dashboard;
