@@ -5,7 +5,7 @@ namespace LiveTests.Runner;
 
 internal static partial class Suites
 {
-    static partial void RegisterCasePack(List<SuiteDefinition> suites) => suites.AddRange(ExactPauseSuite.Definitions);
+    static partial void RegisterCasePack(List<SuiteDefinition> suites) => suites.AddRange([.. ExactPauseSuite.Definitions, UnknownOptionSuite.Definition]);
 }
 
 /// <summary>

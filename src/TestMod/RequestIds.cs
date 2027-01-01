@@ -25,13 +25,17 @@ public static partial class Actions
     internal static string RequestId { get; private set; }
 
     // A request's file stays until the next one, and an action started without a request must not answer it again.
-    internal static void StartRequest(string id)
+    // Returns whether RIMAPI goes on and runs the action; if not, its answer is the failure.
+    internal static bool StartRequest(string id, MethodBase __originalMethod, ref object __result)
     {
         using var file = RequestFile();
         var request = file == null ? null : Str(file.RootElement, "id");
         RequestId = request == lastRequestId ? null : request;
         lastRequestId = request;
-        if (RequestId != null && UnknownOptions(id, file.RootElement) is { } unknown) Log.Warning($"[LIVE] {unknown}");
+        if (RequestId == null || UnknownOptions(id, file.RootElement) is not { } unknown) return true;
+        // RIMAPI makes this answer itself when an action throws, but catches nothing that is thrown here.
+        __result = AccessTools.Method(((MethodInfo)__originalMethod).ReturnType, "Fail", [typeof(string)]).Invoke(null, [unknown]);
+        return false;
     }
 
     private static readonly KnownOptions Options = new(typeof(Actions).Assembly, text => Log.Warning($"[LIVE] {text}"));
@@ -79,7 +83,10 @@ public static partial class Actions
     }
 }
 
-/// <summary>Sets <see cref="Actions.RequestId"/> while RIMAPI runs an action.</summary>
+/// <summary>
+/// Sets <see cref="Actions.RequestId"/> while RIMAPI runs an action, and refuses a request with an option that the action
+/// doesn't know.
+/// </summary>
 internal static class RequestIdPatch
 {
     private const string Service = "RIMAPI.Services.DebugActionService", Run = "RunDebugAction";
