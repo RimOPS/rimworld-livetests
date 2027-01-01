@@ -19,7 +19,8 @@ jobs:
     timeout-minutes: 15
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macos.yml runs separately so runner shortages cannot block CI.
+        os: [ubuntu-latest, windows-latest]
       fail-fast: false
     steps:
     - name: Checkout repository
@@ -66,3 +67,14 @@ jobs:
       run: >-
         dotnet build src/TestMod/TestMod.csproj --configuration Release -p:LiveTestsModules=multiplayer
         "-p:MultiplayerAssemblies=$PWD/mp/Multiplayer/1.7/AssembliesCustom"
+
+    - name: Build the harness's own live tests
+      run: dotnet msbuild selftest/livetests.proj -t:Build "-p:LiveTestsMods=$PWD/mp/Multiplayer"
+
+    # One-game suites run this test mod without Multiplayer. With the variable set, a missing build fails the test.
+    - name: Test that this test mod starts without Multiplayer
+      env:
+        LIVETESTS_TEST_MOD: ${{ github.workspace }}/artifacts/testmod/1.7/Assemblies/LiveTests.dll
+      run: >-
+        dotnet test src/Runner.Tests/Runner.Tests.csproj --configuration Release --filter StartWithoutMultiplayerTests
+        -- RunConfiguration.TreatNoTestsAsError=true

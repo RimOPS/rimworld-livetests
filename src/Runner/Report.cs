@@ -5,7 +5,12 @@ using System.Text.RegularExpressions;
 
 namespace LiveTests.Runner;
 
-internal sealed record LogError(string Peer, string Line, KnownIssue? Known);
+/// <param name="ExpectedIn">The case that declared this error expected and logged it (<see cref="SuiteBase.ExpectError"/>).</param>
+internal sealed record LogError(string Peer, string Line, KnownIssue? Known, string? ExpectedIn = null)
+{
+    /// <summary>A known issue or an error its own case expected: it does not fail the run.</summary>
+    public bool Excused => Known != null || ExpectedIn != null;
+}
 
 internal sealed class Report
 {
@@ -18,7 +23,11 @@ internal sealed class Report
     public required string RunDir { get; init; }
     public required List<CaseResult> Cases { get; init; }
     public required JsonObject Environment { get; init; }
+    /// <summary>What every game of the suite was asked and answered. Hold its lock to use it: see <see cref="Peer.Record"/>.</summary>
     public required JsonArray Evidence { get; init; }
+
+    /// <summary>What a reader must know before they trust the results, such as another Multiplayer than the test mod's.</summary>
+    public string? Warning { get; init; }
     public List<LogError> LogErrors { get; } = [];
     public string? Error { get; set; }
     public bool Interrupted { get; set; }
@@ -33,7 +42,7 @@ internal sealed class Report
             .Select(s => (Count: Cases.Count(c => c.Status == s.Item1), Word: s.Item2))
             .Where(s => s.Count > 0).Select(s => $"{s.Count} {s.Word}"));
 
-    public bool HasUnknownErrors => LogErrors.Any(e => e.Known == null);
+    public bool HasUnknownErrors => LogErrors.Any(e => !e.Excused);
 
     public string Status =>
         Interrupted ? "INTERRUPTED"
@@ -41,23 +50,38 @@ internal sealed class Report
         : Blocked != null ? "BLOCKED"
         : "PASS";
 
+    /// <summary>
+    /// Each game's log errors, with the known issue each matches. An error a case expected (<see cref="SuiteBase.ExpectError"/>)
+    /// is excused only inside that case: from the line the case started at in that game's log to the line it ended at.
+    /// </summary>
     public void CollectLogErrors(IEnumerable<Peer> peers, IReadOnlyList<KnownIssue> known, IReadOnlyCollection<string> errorMarkers)
     {
         foreach (var peer in peers.Where(p => File.Exists(p.LogPath)))
-            foreach (var line in Acceptance.LoggedErrors(File.ReadAllText(peer.LogPath), errorMarkers))
-                LogErrors.Add(new LogError(peer.Role, line, KnownIssue.Match(known, line)));
+            foreach (var (index, line) in Acceptance.NumberedErrors(File.ReadAllText(peer.LogPath), errorMarkers))
+            {
+                var expectedIn = CaseAt(peer.Role, index) is { } owner && owner.Expects(line) ? owner.Id : null;
+                LogErrors.Add(new LogError(peer.Role, line, expectedIn == null ? KnownIssue.Match(known, line) : null, expectedIn));
+            }
     }
 
-    public string Markdown() => $"# {Name} live tests: {Status}\n\n" + Body();
+    /// <summary>The case that was running when a game logged the line at <paramref name="index"/>, if any.</summary>
+    private CaseResult? CaseAt(string peer, int index) =>
+        Cases.FirstOrDefault(c => c.LogLines.TryGetValue(peer, out var lines) && lines.Start <= index && index < lines.End);
+
+    /// <summary>The status with the count of cases for each result: a PASS can hide that most cases were BLOCKED.</summary>
+    public string StatusWithCounts => Summary() is { Length: > 0 } counts ? $"{Status} ({counts})" : Status;
+
+    public string Markdown() => $"# {Name} live tests: {StatusWithCounts}\n\n" + Body();
 
     /// <summary>The report without its title: the cases, why the batch stopped, log errors and the environment.</summary>
     public string Body()
     {
         var md = new StringBuilder();
+        if (Warning != null) md.AppendLine("**Warning:** " + Warning).AppendLine();
         md.Append(CaseTable()).AppendLine();
         if (Error != null) md.AppendLine("**Stopped:** " + Error).AppendLine();
         if (Blocked != null) md.AppendLine("**Stopped, blocked:** " + Blocked).AppendLine();
-        var unknown = LogErrors.Where(e => e.Known == null).ToList();
+        var unknown = LogErrors.Where(e => !e.Excused).ToList();
         if (unknown.Count > 0)
         {
             md.AppendLine("**Unexpected log errors** (these fail the run):").AppendLine().AppendLine("```");
@@ -67,6 +91,8 @@ internal sealed class Report
         }
         foreach (var group in LogErrors.Where(e => e.Known != null).GroupBy(e => e.Known!.Id))
             md.AppendLine($"Known issue `{group.Key}` seen {group.Count()}x: {group.First().Known!.Description}");
+        foreach (var group in LogErrors.Where(e => e.ExpectedIn != null).GroupBy(e => e.ExpectedIn))
+            md.AppendLine($"Expected by case {group.Key}, seen {group.Count()}x: `{group.First().Line}`");
         md.AppendLine().Append(EnvironmentTable());
         return md.ToString();
     }
@@ -96,7 +122,7 @@ internal sealed class Report
     {
         ["status"] = Status,
         ["duration_seconds"] = Math.Round(Seconds, 1),
-        ["error"] = Error, ["blocked"] = Blocked,
+        ["error"] = Error, ["blocked"] = Blocked, ["warning"] = Warning,
         ["environment"] = Environment.DeepClone(),
         ["cases"] = new JsonArray(Cases.Select(c => (JsonNode)new JsonObject
         {
@@ -105,10 +131,16 @@ internal sealed class Report
         }).ToArray()),
         ["log_errors"] = new JsonArray(LogErrors.Select(e => (JsonNode)new JsonObject
         {
-            ["peer"] = e.Peer, ["line"] = e.Line, ["known_issue"] = e.Known?.Id
+            ["peer"] = e.Peer, ["line"] = e.Line, ["known_issue"] = e.Known?.Id, ["expected_in"] = e.ExpectedIn
         }).ToArray()),
-        ["evidence"] = Evidence.DeepClone(),
+        ["evidence"] = EvidenceCopy(),
     };
+
+    // A case that gave up on a game can leave a request to it behind, which still adds what that game answers.
+    private JsonNode EvidenceCopy()
+    {
+        lock (Evidence) return Evidence.DeepClone();
+    }
 
     /// <summary>Writes report.md/json and report.zip (with logs and mod lists), with personal paths removed.</summary>
     public string Write(IEnumerable<Peer> peers)
@@ -131,6 +163,7 @@ internal sealed class Report
         foreach (var peer in peers)
         {
             AddScrubbed(zip, scrubber, peer.LogPath, prefix + peer.Role + ".log");
+            foreach (var broken in peer.BrokenLogs) AddScrubbed(zip, scrubber, broken, prefix + Path.GetFileName(broken));
             AddScrubbed(zip, scrubber, Path.Combine(peer.Profile, "Config", "ModsConfig.xml"), prefix + peer.Role + "-ModsConfig.xml");
         }
     }
@@ -150,6 +183,7 @@ internal sealed class Report
         if (Issues == null) return null;
         var title = $"Live tests ({Environment["suite"]}) {Status}: {Environment["tested"]} on {Environment["os"]}, DLC: {Environment["dlc"]}";
         var body = new StringBuilder()
+            .AppendLine(Warning == null ? "" : "Warning: " + Cell(Warning))
             .AppendLine(CaseTable())
             .AppendLine(Error == null ? "" : "Stopped: " + Cell(Error))
             .AppendLine(EnvironmentTable())

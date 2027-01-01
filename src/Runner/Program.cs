@@ -94,12 +94,8 @@ public static class Program
                 Console.WriteLine("Clean.");
                 return ExitCodes.Pass;
             }
-            if (options.DashboardPort(Environment.GetEnvironmentVariable(Options.PortVariable)) is { } port)
-            {
-                dashboard = Dashboard.Start(port, status);
-                // A link only: the runner opens no browser tab. A person clicks it; an agent decides whether to show it.
-                Console.WriteLine($"Dashboard: {dashboard.Url}");
-            }
+            dashboard = StartDashboard(options, Environment.GetEnvironmentVariable(Options.PortVariable),
+                Environment.GetEnvironmentVariable(Options.HostVariable), status, Console.Out);
             return await new Run(options, workDir, journal).ExecuteAsync(cts.Token);
         }
         catch (SetupException e)
@@ -123,6 +119,23 @@ public static class Program
             Console.SetOut(stdout);
             Console.SetError(stderr);
         }
+    }
+
+    /// <summary>
+    /// The run's dashboard, with its link printed. Null when no port asks for one, or with a warning when the address
+    /// is missing or the port from LIVETESTS_PORT is busy.
+    /// </summary>
+    internal static Dashboard? StartDashboard(Options options, string? portVariable, string? hostVariable, RunStatus status,
+        TextWriter output)
+    {
+        if (options.DashboardPort(portVariable) is not { } port)
+            return options.Host == null ? null
+                : throw new SetupException($"--dashboard-host needs --port or the {Options.PortVariable} environment variable.");
+        var dashboard = Dashboard.TryStart(port, options.DashboardHost(hostVariable), status, output,
+            portFromEnvironment: options.Port == null);
+        // A link only: the runner opens no browser tab. A person clicks it; an agent decides whether to show it.
+        if (dashboard != null) output.WriteLine($"Dashboard: {dashboard.Url}");
+        return dashboard;
     }
 
     /// <summary>The folder of a mod from the manifest: the --mod folder for this repo's own mods, or the pinned download.</summary>
@@ -189,18 +202,22 @@ internal sealed class Run(Options options, string workDir, Journal journal)
     public async Task<int> ExecuteAsync(CancellationToken ct)
     {
         var started = Stopwatch.StartNew();
+        // First, so that finding and downloading mods does not use up the time either.
+        IdleTimer.Reset(Console.Out);
         var manifest = Manifest.Embedded;
         var game = GameInstall.Locate(options.Game);
         var dlc = options.SelectDlc(game.Dlc)
             .OrderBy(d => Array.IndexOf(DlcOrder, d.PackageId.Split('.').Last()) is var i && i < 0 ? 99 : i).ToList();
         var definitions = options.SelectSuites(Suites.All);
-        status.Describe(manifest.Name);
-        foreach (var definition in definitions) status.AddSuite(definition.Name, definition.Description);
+        status.Describe(manifest.Name, options.Headless, options.FastClock);
         var dlcText = dlc.Count == 0 ? "no DLC" : "DLC " + string.Join(", ", dlc.Select(d => d.FolderName));
+        if (options.Headless) dlcText += options.FastClock ? ", headless with the faster clock" : ", headless";
         Console.WriteLine(definitions.Count == 1
             ? $"{manifest.Name} live tests, suite {definitions[0].Name}: RimWorld {game.Version}, {dlcText}"
             : $"{manifest.Name} live tests, {definitions.Count} suites ({string.Join(", ", definitions.Select(d => d.Name))}): "
                 + $"RimWorld {game.Version}, {dlcText}");
+        var runDir = Path.Combine(workDir, "results", DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+        ListSuites(status, definitions, runDir, journal, options.Headless, Console.Out, ct);
         var bundle = Bundle.Extract(workDir);
         var explicitMods = Program.ReadMods(options.Mods);
         var testMod = options.TestMod != null ? Program.RequireMod(options.TestMod, "--test-mod")
@@ -211,7 +228,6 @@ internal sealed class Run(Options options, string workDir, Journal journal)
             new SteamWorkshop(game, Path.Combine(workDir, "state", "steam")));
         var shared = new Shared(manifest, game, dlc, bundle, explicitMods, testMod, resolver);
 
-        var runDir = Path.Combine(workDir, "results", DateTime.Now.ToString("yyyyMMdd-HHmmss"));
         Directory.CreateDirectory(runDir);
         status.SetResultsDir(runDir);
         Console.WriteLine($"Results and game logs go to {runDir}");
@@ -221,10 +237,50 @@ internal sealed class Run(Options options, string workDir, Journal journal)
             : await RunSeveralAsync(shared, definitions, runDir, started, ct);
     }
 
+    /// <summary>
+    /// Gives the dashboard every suite of the run with its cases, before any game starts. The suites created here only
+    /// name their cases: each is created again, with the games it runs in, once those are ready, and its cases then
+    /// replace these. A suite that cannot name its cases yet is listed without them, with a warning.
+    /// </summary>
+    internal static void ListSuites(RunStatus status, IReadOnlyList<SuiteDefinition> definitions, string runDir, Journal journal,
+        bool headless, TextWriter warnings, CancellationToken ct)
+    {
+        foreach (var definition in definitions) status.AddSuite(definition.Name, definition.Description);
+        foreach (var definition in definitions)
+        {
+            // Games that never start: a peer writes nothing until it gets a profile or is launched.
+            var peers = new List<Peer>();
+            try
+            {
+                foreach (var spec in definition.Peers) peers.Add(new Peer(spec.Role, runDir, journal, []) { Headless = headless });
+                status.SetCases(definition.Name, [.. definition.Create(peers, ct).Cases]);
+            }
+            catch (Exception e)
+            {
+                warnings.WriteLine($"Warning: the dashboard lists the cases of {definition.Name} only once its games are ready: {e.Message}");
+            }
+            finally
+            {
+                foreach (var peer in peers) peer.Dispose();
+            }
+        }
+    }
+
     /// <summary>One suite, its report in the run's folder.</summary>
     private async Task<int> RunOneAsync(Shared shared, SuiteDefinition definition, string runDir, CancellationToken ct)
     {
-        var (report, zip, _) = await RunSuiteAsync(shared, definition, runDir, ct);
+        SuiteRun run;
+        try
+        {
+            run = await RunSuiteAsync(shared, definition, runDir, ct);
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // The run ends with this error too; here the dashboard shows it at the suite, above the cases it did not run.
+            status.SuiteFinished(definition.Name, e is SetupException ? "SETUP ERROR" : "ERROR", e.Message);
+            throw;
+        }
+        var (report, zip, _) = run;
         status.SuiteFinished(definition.Name, report.Status, report.Error ?? report.Blocked);
         Console.WriteLine();
         Console.WriteLine($"Result: {report.Status} ({report.Summary()}{(report.Summary() == "" ? "" : ", ")}{ConsoleText.Duration(report.Seconds)})");
@@ -314,7 +370,7 @@ internal sealed class Run(Options options, string workDir, Journal journal)
     /// <summary>Prints the log errors, where the results are and how to send them, and opens them for a person.</summary>
     private string? Conclude(IReadOnlyList<LogError> logErrors, string runDir, string zip, string? issueUrl)
     {
-        foreach (var error in logErrors.Where(e => e.Known == null).Take(5))
+        foreach (var error in logErrors.Where(e => !e.Excused).Take(5))
             Console.WriteLine($"Log error [{error.Peer}]: {error.Line}");
         Console.WriteLine($"Results: {runDir}");
         if (issueUrl != null)
@@ -345,9 +401,10 @@ internal sealed class Run(Options options, string workDir, Journal journal)
         Console.WriteLine("Finding the mods the suite needs...");
         var suiteMods = await resolver.ResolveAsync(suiteDefinition.Mods, ct);
         var extraMods = explicitMods.Where(m => suiteMods.All(r => r.PackageId != m.PackageId)
-            && m.PackageId is not (Manifest.RimApiId or Manifest.DebugActionsId or Manifest.HarmonyId)).ToList();
+            && m.PackageId is not (Manifest.RimApiId or Manifest.HarmonyId)).ToList();
+        var warning = BuiltAgainst.Check(testMod, suiteMods.Concat(extraMods));
+        if (warning != null) Console.WriteLine("Warning: " + warning);
         var rimApi = await resolver.ResolveAsync(new ModRequirement(Manifest.RimApiId, "RIMAPI", "pinned"), ct);
-        var debugActions = await resolver.ResolveAsync(new ModRequirement(Manifest.DebugActionsId, "RIMAPI Debug Actions", "pinned"), ct);
         var stager = new ModStager(game.ModsDir, journal, Console.Out);
         stager.SweepStaleLinks();
         // A local Harmony is used as it is: other mods in the tester's game rely on it.
@@ -358,7 +415,7 @@ internal sealed class Run(Options options, string workDir, Journal journal)
 
         Directory.CreateDirectory(suiteDir);
         var evidence = new JsonArray();
-        var peers = suiteDefinition.Peers.Select(spec => new Peer(spec.Role, suiteDir, journal, evidence)).ToList();
+        var peers = suiteDefinition.Peers.Select(spec => new Peer(spec.Role, suiteDir, journal, evidence) { Headless = options.Headless, FastClock = options.FastClock }).ToList();
         foreach (var peer in peers) status.SetGame(peer.Role, "not started");
         // The .NET builds of 1.7 also write the player's own Player.log, whatever -logFile says.
         for (var i = 0; i < game.PlayerLogs.Count; i++)
@@ -370,28 +427,31 @@ internal sealed class Run(Options options, string workDir, Journal journal)
             harmonyFolder ??= stager.Stage(harmony!, "harmony");
             var mods = suiteMods.Concat(extraMods).ToList();
             var folders = new Dictionary<string, (string Loaded, string Source)>();
-            foreach (var mod in mods) folders[mod.PackageId.ToLowerInvariant()] = (stager.Stage(mod, "mod-" + mod.PackageId), mod.Path);
+            foreach (var mod in mods) folders[mod.PackageId] = (stager.Stage(mod, "mod-" + mod.PackageId), mod.Path);
             var rimApiFolder = stager.Stage(rimApi, "rimapi");
-            stager.Stage(debugActions, "debugactions");
             stager.Stage(testMod, "testmod");
 
             string[] active =
             [
                 Manifest.HarmonyId, "ludeon.rimworld", .. dlc.Select(d => d.PackageId),
-                .. mods.Select(m => m.PackageId), rimApi.PackageId, debugActions.PackageId, testMod.PackageId
+                .. mods.Select(m => m.PackageId), rimApi.PackageId, testMod.PackageId
             ];
             for (var i = 0; i < peers.Count; i++)
+            {
+                peers[i].ModFolders = folders;
                 peers[i].WriteProfile(game, active, rimApiFolder, windowX: 30 + i * 1050,
                     ModConfigs.Files(PeerConfigs(suiteDefinition.Peers[i]), folders));
+            }
 
             string Describe(IEnumerable<ModFolder> list) =>
                 list.Any() ? string.Join(", ", list.Select(m => $"{m.Name} {m.Version}".Trim())) : "none";
             // Where each mod came from, so a run against a floating pin can be repeated with the same build.
             string Source(ModFolder m) =>
-                explicitMods.Any(e => FsLinks.SamePath(e.Path, m.Path)) ? "--mod folder"
+                explicitMods.Any(e => FsLinks.SamePath(e.Path, m.Path))
+                    ? "--mod folder" + (Downloads.Describe(m) is { } from ? ", a copy of " + from : "")
                 : resolver.Downloaded(m) ? "downloaded from the Steam Workshop"
                 : Downloads.Describe(m) ?? (bundle != null && m.Path.StartsWith(bundle.Dir) ? "bundled" : "installed");
-            var loaded = mods.Concat([rimApi, debugActions]).Concat(harmony == null ? [] : [harmony]);
+            var loaded = mods.Concat([rimApi]).Concat(harmony == null ? [] : [harmony]);
             report = new Report
             {
                 Name = manifest.Name,
@@ -399,6 +459,7 @@ internal sealed class Run(Options options, string workDir, Journal journal)
                 RunDir = suiteDir,
                 Cases = [],
                 Evidence = evidence,
+                Warning = warning,
                 Environment = new JsonObject
                 {
                     ["tested"] = Describe(mods.Where(m => manifest.Find(m.PackageId) is { Self: true })),
@@ -415,60 +476,124 @@ internal sealed class Run(Options options, string workDir, Journal journal)
                     ["long_events"] = "run without waiting for the loading window",
                 },
             };
+            DescribeMode(report.Environment, options.Headless, options.FastClock);
+            foreach (var (key, value) in suiteDefinition.Environment) report.Environment[key] = value;
             status.SetEnvironment(report.Environment);
 
             status.SetPhase("games");
-            Console.WriteLine($"Starting {peers.Count} RimWorld {game.Version} game{(peers.Count == 1 ? "" : "s")} (muted, about 1-3 minutes)...");
-            for (var i = 0; i < peers.Count; i++)
+            var first = Enumerable.Range(0, peers.Count).Where(i => !suiteDefinition.Peers[i].StartedLater).ToList();
+            Console.WriteLine($"Starting {first.Count} RimWorld {game.Version} game{(first.Count == 1 ? "" : "s")} (muted, about 1-3 minutes)...");
+            foreach (var i in Enumerable.Range(0, peers.Count).Except(first))
+                peers[i].Prepare(game, suiteDir, suiteDefinition.Peers[i].Username);
+            foreach (var i in first)
                 peers[i].Launch(game, suiteDir, suiteDefinition.Peers[i].Username, suiteDefinition.GameArguments(suiteDefinition.Peers[i]));
-            for (var i = 0; i < peers.Count; i++)
+            foreach (var i in first)
                 await peers[i].WaitReadyAsync(playing: suiteDefinition.Peers[i].StartInGame, TimeSpan.FromMinutes(6), ct);
-            foreach (var peer in peers)
-                if (!peer.LogContains("[LIVE] registered"))
-                    throw new SetupException($"The test mod did not load in the {peer.Role} game. See {peer.LogPath}");
+            foreach (var i in first) peers[i].RequireTestMod();
+            // A game plays before its first map is done: the first case waits for the starting map's report and the end of
+            // the loading after it. The test mod reports the map only for a -quicktest start, as every game that starts
+            // in a colony is today.
+            for (var i = 0; i < peers.Count; i++)
+                if (suiteDefinition.Peers[i].StartInGame
+                    && suiteDefinition.StartingGame.Refusal(await peers[i].StartingGameAsync(TimeSpan.FromMinutes(3), ct)) is { } refusal)
+                    throw new SetupException($"{refusal} in the {peers[i].Role} game. See {peers[i].LogPath}");
 
             var suite = suiteDefinition.Create(peers, ct);
             report.Cases.AddRange(suite.Cases);
             status.SetCases(suiteDefinition.Name, report.Cases);
             status.SetPhase("cases");
             Console.WriteLine($"Running {suite.Cases.Count} cases:");
-            try
-            {
-                await suite.RunAsync();
-            }
-            catch (CaseFailure e)
-            {
-                report.Error = e.Message;
-            }
-            catch (CaseBlocked e)
-            {
-                report.Blocked = e.Message;
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                report.Interrupted = true;
-            }
+            await RunCasesAsync(suite, report, options.Verbose, ct);
         }
         finally
         {
             status.SetPhase("teardown");
             if (options.KeepOpen && !ct.IsCancellationRequested)
-                Console.WriteLine($"Games left running. Close them and run `{Program.Name} cleanup` when done.");
+                Console.WriteLine(options.Headless
+                    ? $"Games left running without windows. Run `{Program.Name} cleanup` to stop them."
+                    : $"Games left running. Close them and run `{Program.Name} cleanup` when done.");
             else
             {
                 Console.WriteLine("Stopping the games and putting your Mods folder back...");
-                var grace = TimeSpan.FromSeconds(ct.IsCancellationRequested ? 2 : 10);
-                foreach (var peer in peers) peer.Stop(grace);
-                journal.Replay();
+                // A game that joined later stops first, before it can log that the host left; the others in order, as ever.
+                var order = Enumerable.Range(0, peers.Count).OrderByDescending(i => suiteDefinition.Peers[i].StartedLater);
+                StopGames([.. order.Select(i => peers[i])], journal, TimeSpan.FromSeconds(ct.IsCancellationRequested ? 2 : 10));
                 stager.RemoveEmptyParkDir();
             }
             foreach (var peer in peers) peer.Dispose();
         }
 
+        DescribeRestarts(report.Environment, peers);
+        status.SetEnvironment(report.Environment);
         report.Seconds = started.Elapsed.TotalSeconds;
         Console.WriteLine("Checking the game logs for errors...");
         report.CollectLogErrors(peers, KnownIssue.LoadEmbedded(), suiteDefinition.ErrorMarkers);
         return new SuiteRun(report, report.Write(peers), peers);
+    }
+
+    /// <summary>
+    /// Runs a suite's cases and notes in the report why they stopped early. That includes an error outside a case, such as
+    /// a client that could not be brought back after a failed one, so the report still holds the cases that ran.
+    /// </summary>
+    internal static async Task RunCasesAsync(SuiteBase suite, Report report, bool verbose, CancellationToken ct)
+    {
+        try
+        {
+            await suite.RunAsync();
+        }
+        catch (CaseFailure e)
+        {
+            report.Error = e.Message;
+        }
+        catch (CaseBlocked e)
+        {
+            report.Blocked = e.Message;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            report.Interrupted = true;
+        }
+        catch (Exception e)
+        {
+            report.Error = "Unexpected error: " + e.Message;
+            if (verbose) Console.Error.WriteLine(e);
+        }
+    }
+
+    /// <summary>
+    /// Says in a report's environment that the run was headless, and that it had the faster clock; a run without has no such
+    /// entry.
+    /// </summary>
+    internal static void DescribeMode(JsonObject environment, bool headless, bool fastClock = false)
+    {
+        if (fastClock)
+            environment["server_clock"] = $"faster (--fast-clock): a Multiplayer server hands out up to {Peer.FastClockSteps} steps per second instead of 60";
+        if (!headless) return;
+        environment["headless"] = "yes (--headless): the games had no windows and drew no interface";
+        // Only what every game gets: a launch's own environment comes after it (Peer.Launch).
+        environment["garbage_collection"] = $"{Peer.BackgroundGcVariable}={Peer.HeadlessBackgroundGc} "
+            + (Peer.TestersBackgroundGc == null ? "for headless games" : "from the runner's own environment")
+            + ", unless a case starts one with its own value (0: no collections in the background, which can break a headless game's start)";
+    }
+
+    /// <summary>Names in a report's environment the games that had to be started again; without one it has no such entry.</summary>
+    internal static void DescribeRestarts(JsonObject environment, IEnumerable<Peer> peers)
+    {
+        var again = peers.Where(p => p.BrokenLogs.Count > 0)
+            .Select(p => $"{p.Role} ({string.Join(", ", p.BrokenLogs.Select(Path.GetFileName))})").ToList();
+        if (again.Count > 0)
+            environment["started_again"] = string.Join(", ", again) + ": the game's .NET runtime could not add the fields its mods ask for";
+    }
+
+    /// <summary>
+    /// Stops a suite's games for good, undoes what the journal holds, and deletes the games' texture caches. A game that
+    /// restarts during the suite goes through <see cref="Peer.Stop"/> alone and finds its cache again.
+    /// </summary>
+    internal static void StopGames(IReadOnlyList<Peer> peers, Journal journal, TimeSpan grace)
+    {
+        foreach (var peer in peers) peer.Stop(grace);
+        journal.Replay();
+        foreach (var peer in peers) TextureCache.Delete(peer.Profile, Console.Out);
     }
 
     /// <summary>The settings a game starts with: its suite's, then the files of --client-config for the client.</summary>

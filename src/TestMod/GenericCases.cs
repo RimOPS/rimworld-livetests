@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using LudeonTK;
 using RimWorld;
+using RimWorld.Planet;
 using Verse;
 
 namespace LiveTests;
@@ -22,13 +23,25 @@ public sealed class NamedThings : GameComponent
     public Dictionary<string, int> ids = new();
     /// <summary>Maps made by <c>Live: new map</c>, by name, to their unique ID.</summary>
     public Dictionary<string, int> maps = new();
+    /// <summary>World objects, such as the caravans of <c>Live: caravan</c>, by name, to their ID.</summary>
+    public Dictionary<string, int> worldObjects = new();
+    /// <summary>Trade ships of <c>Live: trader</c>, by name, to their load ID; a caravan's trader is in <see cref="ids"/>.</summary>
+    public Dictionary<string, string> ships = new();
+    /// <summary>What <c>Live: send caravan</c> waits for: the arrivals of named caravans, by name.</summary>
+    internal Dictionary<string, Actions.CaravanArrivals> arrivals = new();
     public NamedThings(Game game) { }
     public override void ExposeData()
     {
         Scribe_Collections.Look(ref ids, "mpLiveNamedThings", LookMode.Value, LookMode.Value);
         Scribe_Collections.Look(ref maps, "mpLiveNamedMaps", LookMode.Value, LookMode.Value);
+        Scribe_Collections.Look(ref worldObjects, "mpLiveNamedWorldObjects", LookMode.Value, LookMode.Value);
+        Scribe_Collections.Look(ref ships, "mpLiveNamedShips", LookMode.Value, LookMode.Value);
+        Scribe_Collections.Look(ref arrivals, "mpLiveCaravanArrivals", LookMode.Value, LookMode.Deep);
         ids ??= new Dictionary<string, int>();
         maps ??= new Dictionary<string, int>();
+        worldObjects ??= new Dictionary<string, int>();
+        ships ??= new Dictionary<string, string>();
+        arrivals ??= new Dictionary<string, Actions.CaravanArrivals>();
     }
 }
 
@@ -41,7 +54,7 @@ public static partial class Actions
         var path = Environment.GetEnvironmentVariable("LIVETEST_REQUEST");
         Require(!string.IsNullOrEmpty(path) && File.Exists(path), "No request file; these actions are driven by the runner");
         using var doc = JsonDocument.Parse(File.ReadAllText(path));
-        return doc.RootElement.Clone();
+        return doc.RootElement.GetProperty("request").Clone();
     }
 
     private static bool Flag(JsonElement request, string name) =>
@@ -64,17 +77,26 @@ public static partial class Actions
         return ById(id);
     }
 
-    // Spawned things, and things a spawned pawn carries, wears or holds.
+    // Spawned things, a caravan's pawns, and things a spawned or travelling pawn carries, wears or holds.
     private static Thing ById(int id)
     {
         var maps = Find.Maps;
+        var travellers = Find.World?.worldObjects.Caravans.SelectMany(c => c.PawnsListForReading).ToList() ?? new List<Pawn>();
         return maps.SelectMany(m => m.listerThings.AllThings).FirstOrDefault(t => t.thingIDNumber == id)
-            ?? maps.SelectMany(m => m.mapPawns.AllPawnsSpawned).SelectMany(p =>
+            ?? travellers.FirstOrDefault(p => p.thingIDNumber == id)
+            ?? maps.SelectMany(m => m.mapPawns.AllPawnsSpawned).Concat(travellers).SelectMany(p =>
                     (p.apparel?.WornApparel ?? Enumerable.Empty<Thing>()).Concat(p.inventory?.innerContainer ?? Enumerable.Empty<Thing>())
                         .Concat(p.equipment?.AllEquipmentListForReading ?? Enumerable.Empty<Thing>()))
                 .FirstOrDefault(t => t.thingIDNumber == id);
     }
 
+    /// <summary>
+    /// Spawns "name", a thing of "def" in its default stuff, on the first free cell from the centre of the map named "map"
+    /// (by default the home map), or from the named thing "near", within 10 cells. An item can be a stack of "count". A
+    /// building belongs to the colony; it can be a "frame" with its "materials", or "powered" by a battery of its own, and
+    /// "floor" is laid under it first. An item can be "forbidden".
+    /// For example {"name": "silver", "def": "Silver", "count": 500, "near": "beacon"}.
+    /// </summary>
     [DebugAction(Category, "Live: spawn", allowedGameStates = AllowedGameStates.PlayingOnMap)]
     public static void SpawnRequest()
     {
@@ -85,9 +107,14 @@ public static partial class Actions
         Require(Str(request, "floor") is not { } floor || DefDatabase<TerrainDef>.GetNamedSilentFail(floor) != null, $"Unknown floor {Str(request, "floor")}");
         var materials = Int(request, "materials", 1);
         Require(materials >= 1, $"materials is how many times a frame's cost it holds, at least 1, not {materials}");
+        var count = Int(request, "count", 1);
+        Require(count >= 1 && count <= Math.Max(1, def.stackLimit), $"A stack of {def.defName} holds 1 to {Math.Max(1, def.stackLimit)}, not {count}");
+        var near = Str(request, "near");
+        Require(near == null || Str(request, "map") == null, "Give \"near\" or \"map\", not both: near puts the thing on that thing's map");
+        Require(near == null || NamedThing(near) is { Spawned: true }, $"{near} is not spawned");
         MapByName(Str(request, "map"));
         SpawnNamed(name, def.defName, Flag(request, "frame"), Flag(request, "forbidden"), Flag(request, "powered"), Str(request, "floor"),
-            materials, Str(request, "map"));
+            materials, Str(request, "map"), count, near);
     }
 
     /// <summary>
@@ -197,16 +224,19 @@ public static partial class Actions
     /// rounding goes against it, so a case that waits for every frame to finish should give it several times its cost.
     /// </param>
     public static void SpawnNamed(string name, string defName, bool frame, bool forbidden, bool powered, string floor, int materials,
-        string mapName)
+        string mapName, int count, string near)
     {
         RequireSynchronized("Spawning must be synchronized");
         Require(!Named.ids.ContainsKey(name), $"{name} already exists");
         var def = DefDatabase<ThingDef>.GetNamed(defName);
-        var map = MapByName(mapName);
+        var center = near == null ? null : NamedThing(near);
+        Require(center == null || center.Spawned, $"{near} is not spawned");
+        var map = center?.Map ?? MapByName(mapName);
         // Deterministic search from the centre: this runs inside a synchronized command on every peer.
         var item = def.category == ThingCategory.Item;
         var flooring = floor == null ? null : DefDatabase<TerrainDef>.GetNamed(floor);
-        var cell = GenRadial.RadialCellsAround(map.Center, 40, true)
+        var cell = GenRadial.RadialCellsAround(center?.Position ?? map.Center, center == null ? 40 : 10, true)
+            .Where(c => c.InBounds(map))
             .First(c => item
                 ? c.Standable(map) && !c.Fogged(map) && c.GetFirstItem(map) == null && c.GetEdifice(map) == null
                 // With a floor to lay, the ground itself may not take the building yet.
@@ -241,6 +271,7 @@ public static partial class Actions
             thing = built;
         }
         else thing = ThingMaker.MakeThing(def, stuff);
+        thing.stackCount = count;
         if (thing.def.CanHaveFaction) thing.SetFaction(Faction.OfPlayer);
         thing = GenSpawn.Spawn(thing, cell, map, Rot4.North);
         if (forbidden) thing.SetForbidden(true, warnOnFail: false);
@@ -330,27 +361,27 @@ public static partial class Actions
     /// Runs a button's own delegate, as a click would. In a multiplayer game Multiplayer must turn it into a command; if
     /// the sync patch is missing the click changes only this peer and the pair comparison fails.
     /// The button is a command held in a comp field ("comp" and "field"), or a gizmo whose label is the translation
-    /// of "label_key".
+    /// of "label_key". It is a named thing's ("thing"), or a named world object's ("world_object", such as a caravan;
+    /// "comp" is then a WorldObjectComp), which this peer then shows on the world and selects, as a click on it does.
     /// </summary>
-    [DebugAction(Category, "Live: press", allowedGameStates = AllowedGameStates.PlayingOnMap)]
+    [DebugAction(Category, "Live: press", allowedGameStates = AllowedGameStates.Playing)]
     public static void Press()
     {
         RequireInterface("Press from the interface, like a player");
         var request = Request();
-        var name = Str(request, "thing");
-        var thing = NamedThing(name);
-        Require(thing is { Spawned: true }, $"{name} is not spawned");
+        var (name, target) = ClickableTargetOf(request);
         Command command;
         if (Str(request, "field") is { } field)
         {
             var compType = Str(request, "comp");
-            var comp = (thing as ThingWithComps)?.AllComps.FirstOrDefault(c => c.GetType().FullName == compType);
-            Require(comp != null, $"{thing.def.defName} has no {compType}");
+            if (target is WorldObject) SelectAlone(target);
+            var comp = CompOf(target, compType);
+            Require(comp != null, $"{DefName(target)} has no {compType}");
             command = comp.GetType().GetField(field, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
                 ?.GetValue(comp) as Command;
             Require(command != null, $"{compType}.{field} is not a button");
         }
-        else command = (Command)FindGizmo(thing, null, Str(request, "label_key"));
+        else command = (Command)FindGizmo(target, null, Str(request, "label_key"));
         Require(!command.Disabled, $"{command.Label} is disabled: {command.disabledReason}");
         switch (command)
         {
@@ -358,7 +389,7 @@ public static partial class Actions
             case Command_Action action: action.action(); break;
             default: throw new InvalidOperationException($"{command.GetType().Name} buttons are not supported");
         }
-        Emit("pressed", new { thing = name, button = command.Label });
+        Emit("pressed", new { thing = target is Thing ? name : null, world_object = target is WorldObject ? name : null, button = command.Label });
     }
 
     /// <summary>
@@ -424,8 +455,11 @@ public static partial class Actions
     }
 
     /// <summary>
-    /// Uses a designator on the cell of a named thing: "type", optional "fields" (name to a bool, number, def name or
-    /// enum member name).
+    /// Uses a designator on the cell of a named thing: "type", optional "def" (a ThingDef or TerrainDef name, for a
+    /// designator built with one, such as Designator_Build) and optional "fields" (name to a bool, number, def name or
+    /// enum member name). A field with a setter, "Set" and its capitalised name taking the field's type (such as
+    /// Designator_Build.SetStuffDef for "stuffDef"), is set through it rather than written. A Designator_Build's stuff
+    /// must be a stuff the def can be made of.
     /// In a multiplayer game Multiplayer syncs designations, with the designator's state written by its sync worker.
     /// </summary>
     [DebugAction(Category, "Live: designate", allowedGameStates = AllowedGameStates.PlayingOnMap)]
@@ -435,14 +469,29 @@ public static partial class Actions
         var request = Request();
         var type = GenTypes.GetTypeInAnyAssembly(Str(request, "type"));
         Require(type != null && typeof(Designator).IsAssignableFrom(type), $"No designator {Str(request, "type")}");
-        var designator = (Designator)Activator.CreateInstance(type, nonPublic: true);
+        BuildableDef def = null;
+        if (Str(request, "def") is { } defName)
+        {
+            // Looked up silently: GenDefDatabase.GetDef would log an error for an unknown name.
+            def = (BuildableDef)DefDatabase<ThingDef>.GetNamedSilentFail(defName) ?? DefDatabase<TerrainDef>.GetNamedSilentFail(defName);
+            Require(def != null, $"No ThingDef or TerrainDef {defName}");
+        }
+        var constructor = DesignatorArguments.Constructor(type, def != null, typeof(BuildableDef));
+        var designator = (Designator)constructor.Invoke(def == null ? [] : [def]);
         if (request.TryGetProperty("fields", out var fields))
             foreach (var field in fields.EnumerateObject())
             {
-                var info = type.GetField(field.Name, BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                var info = DesignatorArguments.Field(type, field.Name);
                 Require(info != null, $"{type.Name} has no field {field.Name}");
-                info.SetValue(info.IsStatic ? null : designator, ConvertValue(field.Value, info.FieldType));
+                var value = ConvertValue(field.Value, info.FieldType);
+                // Checked before the setter: SetStuffDef draws the stuff's icon, which throws for a def that is no stuff.
+                if (designator is Designator_Build stuffed && field.Name == "stuffDef" && value is ThingDef stuffValue)
+                    RequireStuffFor(stuffed, stuffValue);
+                if (!info.IsStatic && DesignatorArguments.Setter(type, field.Name, info.FieldType) is { } setter) setter.Invoke(designator, [value]);
+                else info.SetValue(info.IsStatic ? null : designator, value);
             }
+        if (designator is Designator_Build { StuffDefRaw: { } stuff } build)
+            RequireStuffFor(build, stuff);
         IntVec3 cell;
         if (Str(request, "at") is { } at)
         {
@@ -458,13 +507,28 @@ public static partial class Actions
             Require(cell.IsValid && cell != default, $"{type.Name} accepts no cell near the map centre");
         }
         designator.DesignateSingleCell(cell);
-        Emit("designated", new { type = type.FullName, cell = cell.ToString() });
+        Emit("designated", new
+        {
+            type = type.FullName, cell = cell.ToString(), def = (designator as Designator_Place)?.PlacingDef?.defName,
+            stuff = (designator as Designator_Build)?.StuffDef?.defName,
+        });
+    }
+
+    /// <summary>A stuff the build's def can be made of; nothing to check before the designator has a def.</summary>
+    private static void RequireStuffFor(Designator_Build build, ThingDef stuff)
+    {
+        if (build.PlacingDef == null) return;
+        Require(build.PlacingDef is ThingDef { MadeFromStuff: true } madeFromStuff && stuff.IsStuff && stuff.stuffProps.CanMake(madeFromStuff),
+            $"{stuff.defName} is not a stuff for {build.PlacingDef.defName}");
     }
 
     /// <summary>
-    /// Everything the named things save, each with the unique ID of its map. Equal output on both peers means equal
-    /// state. Counts, areas and designations are the home map's; with more maps, "maps" lists each one's ID, name, tile
-    /// and size, and "other_maps" holds the other maps' counts, areas and designations by ID.
+    /// Everything the named things save, each with the unique ID of its map, and under "world_objects" the named world
+    /// objects, with whether they exist, their tile and a caravan's pawns. Equal output on both peers means equal state.
+    /// A pawn in a caravan is on no map (-1), and its holder is the caravan. Counts, areas and designations are
+    /// the home map's; with more maps, "maps" lists each one's ID, name, tile and size, and "other_maps" holds the other
+    /// maps' counts, areas and designations by ID. Without a game to read, such as while the game leaves or loads one,
+    /// "tick" is -1 and there is nothing in it.
     /// </summary>
     [DebugAction(Category, "Live: inspect", allowedGameStates = AllowedGameStates.Invalid)]
     public static void Inspect()
@@ -474,9 +538,10 @@ public static partial class Actions
         var request = File.Exists(Environment.GetEnvironmentVariable("LIVETEST_REQUEST") ?? "") ? Request() : default;
         var counted = request.ValueKind == JsonValueKind.Object && request.TryGetProperty("count", out var defs)
             ? defs.EnumerateArray().Select(d => d.GetString()).ToArray() : Array.Empty<string>();
-        var home = Current.Game != null && Find.Maps.Count > 0 ? MapContents(Find.Maps.First(), counted) : MapContents(null, counted);
+        var ready = GameReady;
+        var home = ready && Find.Maps.Count > 0 ? MapContents(Find.Maps.First(), counted) : MapContents(null, counted);
         object maps = null, otherMaps = null;
-        if (Current.Game != null && Find.Maps.Count > 0)
+        if (ready && Find.Maps.Count > 0)
         {
             if (request.ValueKind == JsonValueKind.Object && request.TryGetProperty("windows", out var types))
                 foreach (var type in types.EnumerateArray().Select(t => t.GetString()))
@@ -495,7 +560,9 @@ public static partial class Actions
                 });
             }
         }
-        if (Current.Game != null)
+        var worldObjects = !ready || Find.World == null ? new Dictionary<string, object>()
+            : Named.worldObjects.OrderBy(p => p.Key).ToDictionary(p => p.Key, p => WorldObjectReport(p.Value));
+        if (ready)
             foreach (var (name, id) in Named.ids.OrderBy(p => p.Key))
             {
                 var thing = ById(id);
@@ -508,15 +575,15 @@ public static partial class Actions
                         ? $"{pawn.story.hairDef?.defName} {pawn.story.HairColor} {pawn.style?.beardDef?.defName}" : null,
                 };
             }
-        var tick = Current.Game == null ? -1 : Find.TickManager.TicksGame;
-        var colonists = Current.Game == null || Find.Maps.Count == 0 ? null : Find.Maps.First().mapPawns.FreeColonistsSpawned
+        var tick = ready ? Find.TickManager.TicksGame : -1;
+        var colonists = !ready || Find.Maps.Count == 0 ? null : Find.Maps.First().mapPawns.FreeColonistsSpawned
             .OrderBy(p => p.thingIDNumber)
             .Select(p => $"{p.LabelShort}: {p.CurJobDef?.defName ?? "none"}{(p.Drafted ? " drafted" : "")}{(p.WorkTypeIsDisabled(WorkTypeDefOf.Construction) ? " cannot-construct" : "")}")
             .ToArray();
         var inspected = new Dictionary<string, object>
         {
             ["tick"] = tick, ["things"] = things, ["counts"] = home.Counts, ["areas"] = home.Areas, ["designations"] = home.Designations,
-            ["windows"] = windows, ["colonists"] = colonists,
+            ["windows"] = windows, ["colonists"] = colonists, ["world_objects"] = worldObjects,
         };
         // With one map there are no maps or other_maps.
         if (maps != null)
