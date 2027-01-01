@@ -74,7 +74,7 @@ internal sealed class SuitesReport
         var md = new StringBuilder($"# {Name} live tests: {Status}\n\n").Append(SuiteTable());
         foreach (var s in Suites)
         {
-            md.AppendLine().AppendLine($"## {s.Suite}: {s.Status}").AppendLine();
+            md.AppendLine().AppendLine($"## {s.Suite}: {s.Run?.Report.StatusWithCounts ?? s.Status}").AppendLine();
             if (s.Run != null) md.Append(s.Run.Report.Body());
             else if (s.Message != null) md.AppendLine(s.Message);
         }

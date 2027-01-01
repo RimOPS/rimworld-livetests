@@ -85,23 +85,80 @@ internal static partial class Acceptance
     /// inside INFO lines. An exception's first stack frame is appended after " | ", so a known issue can tell apart
     /// errors whose message is generic.
     /// </summary>
-    public static IEnumerable<string> LoggedErrors(string text, IReadOnlyCollection<string> markers)
+    public static IEnumerable<string> LoggedErrors(string text, IReadOnlyCollection<string> markers) =>
+        NumberedErrors(text, markers).Select(e => e.Key);
+
+    /// <summary>As <see cref="LoggedErrors"/>, each with the index of its line in the log, counted from 0.</summary>
+    public static IEnumerable<(int Index, string Key)> NumberedErrors(string text, IReadOnlyCollection<string> markers)
     {
         var lines = Peer.Ansi().Replace(text, "").Split('\n').Select(l => l.TrimEnd('\r')).ToList();
         for (var i = 0; i < lines.Count; i++)
         {
-            if (!ErrorLine().IsMatch(lines[i]) && !markers.Any(m => lines[i].Contains(m))) continue;
-            // RimWorld puts a [Ref ...] line between the message and the trace.
-            var frame = lines.Skip(i + 1).Take(2).Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith("at "));
-            yield return frame == null ? lines[i] : lines[i] + " | " + frame;
+            if (!IsError(lines[i], markers)) continue;
+            yield return (i, ErrorKey(lines, i));
         }
     }
+
+    /// <summary>
+    /// What a known issue is matched against for the error on line <paramref name="index"/>, by the report and by a
+    /// case alike: the line, with the exception's first "at …" frame after " | " when one of the next two lines is
+    /// one. RimWorld puts a [Ref …] line between the message and the trace.
+    /// </summary>
+    public static string ErrorKey(IReadOnlyList<string> lines, int index)
+    {
+        var frame = lines.Skip(index + 1).Take(2).Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith("at "));
+        return frame == null ? lines[index] : lines[index] + " | " + frame;
+    }
+
+    /// <summary>
+    /// As <see cref="LoggedErrors"/>, each error line with its known-issue key (<see cref="ErrorKey"/>) and its stack
+    /// frames, up to 40, without their timestamps. A frame is an exception's "at …" or "(wrapper …)" line, or a line
+    /// of Unity's own stack, "Ns.Type:Method (…)". The frames may follow the message after RimWorld's [Ref …] line
+    /// and a few lines of exception text.
+    /// </summary>
+    public static List<(string Line, string Key, List<string> Frames)> ErrorStacks(IReadOnlyList<string> lines,
+        IReadOnlyCollection<string> markers)
+    {
+        var errors = new List<(string, string, List<string>)>();
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (!IsError(lines[i], markers)) continue;
+            var frames = new List<string>();
+            for (var j = i + 1; j < lines.Count && frames.Count < 40; j++)
+            {
+                var line = Timestamp().Replace(lines[j], "").Trim();
+                if (line.StartsWith("at ") || line.StartsWith("(wrapper ") || UnityFrame().IsMatch(line))
+                    frames.Add(line);
+                // Before the first frame: the [Ref …] line and exception text. After it, or at the next entry, the stack ends.
+                else if (frames.Count > 0 || j - i > 4 || LevelLine().IsMatch(lines[j]))
+                    break;
+            }
+            errors.Add((lines[i], ErrorKey(lines, i), frames));
+        }
+        return errors;
+    }
+
+    private static bool IsError(string line, IReadOnlyCollection<string> markers) =>
+        ErrorLine().IsMatch(line) || markers.Any(line.Contains);
+
+    [GeneratedRegex(@"^\d\d:\d\d:\d\d\s+")]
+    private static partial Regex Timestamp();
+
+    [GeneratedRegex(@"^\d\d:\d\d:\d\d\s+(INFO|WARN|ERROR|FATAL|DEBUG)\b")]
+    private static partial Regex LevelLine();
+
+    [GeneratedRegex(@"^[\w.+`<>]+:[\w.`<>]+ \(")]
+    private static partial Regex UnityFrame();
 
     [GeneratedRegex(@"^\d\d:\d\d:\d\d\s+(ERROR|FATAL)\b")]
     private static partial Regex ErrorLine();
 }
 
-internal sealed class CaseFailure(string message) : Exception(message);
+/// <summary>A case's failure. <paramref name="evidence"/>, such as a desync's traces, goes in the report with it.</summary>
+internal sealed class CaseFailure(string message, JsonNode? evidence = null) : Exception(message)
+{
+    public JsonNode? Evidence { get; } = evidence;
+}
 
 /// <summary>A case this machine cannot run, such as one that needs a game window shown. Stops the batch without failing it.</summary>
 internal sealed class CaseBlocked(string message) : Exception(message);

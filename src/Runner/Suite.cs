@@ -12,6 +12,25 @@ internal sealed class CaseResult(string id, string name)
     public string? Detail { get; set; }
     public double Seconds { get; set; }
     public JsonNode? Evidence { get; set; }
+
+    /// <summary>
+    /// The case needs a game that draws its interface, such as one that changes a field while a window draws or that
+    /// depends on what the camera shows. In a headless run it is BLOCKED without being run, and the suite goes on. A
+    /// later case that uses what this one sets up needs the mark too.
+    /// </summary>
+    public bool NeedsWindow { get; init; }
+
+    /// <summary>The log errors the case declared it expects (<see cref="SuiteBase.ExpectError"/>).</summary>
+    public List<Regex> ExpectedErrors { get; } = [];
+
+    /// <summary>
+    /// The lines each game logged during the case, by role: from the line count its log had when the case started to
+    /// the count when it ended.
+    /// </summary>
+    public Dictionary<string, (int Start, int End)> LogLines { get; } = [];
+
+    /// <summary>Whether the case expects an error, matched on its known-issue key (<see cref="Acceptance.ErrorKey"/>).</summary>
+    public bool Expects(string key) => ExpectedErrors.Any(p => p.IsMatch(key));
 }
 
 /// <param name="Source">
@@ -23,6 +42,9 @@ internal sealed class CaseResult(string id, string name)
 /// </param>
 internal sealed record ModRequirement(string PackageId, string Name, string Source, bool AnyGameVersion = false)
 {
+    /// <summary>Normalized, as a suite may write it as About.xml does: CH4AcKO3.SearchAndRescue.</summary>
+    public string PackageId { get; } = PackageIds.Normalize(PackageId);
+
     public ulong? WorkshopId =>
         Regex.Match(Source, @"https://steamcommunity\.com/(?:sharedfiles|workshop)/filedetails/\?(?:\S*?&)?id=(\d+)") is { Success: true } m
             ? ulong.Parse(m.Groups[1].Value)
@@ -39,12 +61,18 @@ internal sealed record PeerSpec(string Role, string Username, bool StartInGame)
     /// game has its own Config folder, so settings given to one game only are that game's.
     /// </summary>
     public IReadOnlyDictionary<string, string> Configs { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>
+    /// A game the runner does not start with the others: a case starts it with <see cref="Peer.LaunchLater"/>. It has its
+    /// own profile, port and log like them, and is stopped with them.
+    /// </summary>
+    public bool StartedLater { get; init; }
 }
 
 /// <summary>
-/// How the game that starts in a colony builds it. A suite starts by default from its own name as the seed with no
-/// threats; <see cref="Vanilla"/> starts vanilla's quicktest, which picks a new world, map and colonists every run and
-/// turns threats on. A game that joins gets the colony from the game it joins.
+/// How the game that starts in a colony builds it. A suite starts by default from its own name as the seed, with no
+/// threats, on a sterile map; <see cref="Vanilla"/> starts vanilla's quicktest, which picks a new world, map and colonists
+/// every run and turns threats on. A game that joins gets the colony from the game it joins.
 /// </summary>
 /// <param name="Seed">
 /// Builds the world, the starting tile, the colonists and the map from this seed, so every run with the same mod list
@@ -55,13 +83,21 @@ internal sealed record PeerSpec(string Role, string Username, bool StartInGame)
 /// hives or violent temples, and the first is cleared of hostile and dormant pawns, hives and hostile buildings before
 /// play.
 /// </param>
-internal sealed record StartingGame(string? Seed = null, bool NoThreats = false)
+/// <param name="Sterile">
+/// Clears the first map to plain soil with only the starting colonists on it: no animals or other pawns, plants, rock,
+/// ore, items, buildings, ruins or map triggers, and no roofs, fog, water or floors. No plants grow back and no animals
+/// wander in, on any map. A suite spawns what its cases need.
+/// </param>
+internal sealed record StartingGame(string? Seed = null, bool NoThreats = false, bool Sterile = false)
 {
     /// <summary>Vanilla's quicktest: a new map every run, and the storyteller's incidents.</summary>
     public static readonly StartingGame Vanilla = new();
 
-    /// <summary>The default: the same map every run for the same mod list and game version, and no incidents.</summary>
-    public static StartingGame For(string suite) => new(suite, NoThreats: true);
+    /// <summary>
+    /// The default: the same colonists every run for the same mod list and game version, on a sterile map, and no
+    /// incidents.
+    /// </summary>
+    public static StartingGame For(string suite) => new(suite, NoThreats: true, Sterile: true);
 
     /// <summary>The test mod's command-line arguments, after -quicktest.</summary>
     public string[] Arguments()
@@ -69,7 +105,28 @@ internal sealed record StartingGame(string? Seed = null, bool NoThreats = false)
         // GenCommandLine splits an argument at '=' and drops one with more than two parts.
         if (Seed != null && (Seed.Length == 0 || Seed.Contains('=') || Seed.Any(char.IsWhiteSpace)))
             throw new ArgumentException($"A starting game's seed must be a word without '=', not \"{Seed}\"");
-        return [.. Seed == null ? [] : new[] { "-livetests-seed=" + Seed }, .. NoThreats ? new[] { "-livetests-no-threats" } : []];
+        return
+        [
+            .. Seed == null ? [] : new[] { "-livetests-seed=" + Seed },
+            .. NoThreats ? new[] { "-livetests-no-threats" } : [],
+            .. Sterile ? new[] { "-livetests-sterile" } : [],
+        ];
+    }
+
+    /// <summary>
+    /// Why the game that started in a colony did not start as asked: a sterile start whose map still holds something
+    /// besides its colonists, by the counts its snapshot's <c>world.sterile.census</c> reports. Null when it did.
+    /// </summary>
+    public string? Refusal(JsonNode? snapshot)
+    {
+        if (!Sterile) return null;
+        if (snapshot?["world"]?["sterile"]?["census"] is not JsonObject census)
+            return "The game reports no sterile start: is the test mod older than the runner?";
+        var found = census.Where(k => k.Value?.GetValue<int>() is > 0).Select(k => $"{k.Value} {k.Key}").ToList();
+        if (found.Count == 0) return null;
+        var defs = snapshot["world"]?["sterile"]?["defs"] as JsonObject;
+        return "The sterile start map still holds " + string.Join(", ", found)
+            + (defs is { Count: > 0 } ? " (" + string.Join(", ", defs.Select(d => $"{d.Key} {d.Value}")) + ")" : "");
     }
 }
 
@@ -88,6 +145,9 @@ internal sealed record SuiteDefinition(string Name, string Description, ModRequi
     /// <summary>How the game that starts in a colony builds it: by default from the suite's name, with no threats.</summary>
     public StartingGame StartingGame { get; init; } = StartingGame.For(Name);
 
+    /// <summary>Entries for the report's environment table, over the runner's own of the same name.</summary>
+    public IReadOnlyDictionary<string, string> Environment { get; init; } = new Dictionary<string, string>();
+
     /// <summary>The arguments a game of this suite starts with after its own.</summary>
     public string[] GameArguments(PeerSpec peer) =>
         peer.StartInGame ? ["-quicktest", .. StartingGame.Arguments()] : [];
@@ -103,11 +163,37 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
 
     protected IReadOnlyList<Peer> Peers { get; } = peers;
 
+    /// <summary>The games whose logs belong to the cases: every game, also one that a case starts later.</summary>
+    protected virtual IReadOnlyList<Peer> LoggingPeers => Peers;
+
     public abstract List<CaseResult> Cases { get; }
 
     public abstract Task RunAsync();
 
     protected CaseResult Case(string id) => Cases.First(c => c.Id == id);
+
+    /// <summary>
+    /// Text that marks a log line as an error even below ERROR level, for the wait on expected errors: the same as the
+    /// suite definition's <see cref="SuiteDefinition.ErrorMarkers"/>, which the report reads.
+    /// </summary>
+    protected virtual IReadOnlyCollection<string> ErrorMarkers => [];
+
+    /// <summary>How long a case that passed waits for the errors it expects to reach the logs.</summary>
+    protected virtual TimeSpan ExpectedErrorWait => TimeSpan.FromSeconds(5);
+
+    private CaseResult? running;
+
+    /// <summary>
+    /// Declares that the running case makes a game log an error, such as a refusal the case checks: a regex matched
+    /// against the error line, with the exception's first frame after " | " as a known issue is. The error does not fail
+    /// the run when any game logs it while the case runs, but still does when another case does, or the suite between
+    /// cases. A case that passes without logging it fails, so the declaration cannot outlive the error.
+    /// </summary>
+    protected void ExpectError(string pattern) =>
+        (running ?? throw new InvalidOperationException("ExpectError is called from a case's work")).ExpectedErrors.Add(new Regex(pattern));
+
+    /// <summary>Whether the running case expects this error.</summary>
+    protected bool Expected(string key) => running?.Expects(key) == true;
 
     protected async Task Step(string id, Func<Task<JsonNode>> work, params Dlc[] needs)
     {
@@ -118,8 +204,17 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
         else Console.WriteLine($"{number} {id} {result.Name} ...");
         void End(string outcome) => Console.WriteLine(ConsoleText.Live ? outcome : $"{number} {id} {outcome}");
         RunStatus.Current.CaseStarted(result);
+        var starts = LoggingPeers.ToDictionary(p => p.Role, p => LineCount(p.LogPath));
+        // The case's lines end here: what a game logs between cases, or after the last, belongs to none.
+        void EndLines()
+        {
+            running = null;
+            foreach (var peer in LoggingPeers) result.LogLines[peer.Role] = (starts[peer.Role], LineCount(peer.LogPath));
+        }
+        running = result;
         if (await Blocked(result, needs))
         {
+            EndLines();
             RunStatus.Current.CaseEnded();
             End("BLOCKED: " + result.Detail);
             return;
@@ -128,6 +223,7 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
         try
         {
             result.Evidence = await work();
+            await AwaitExpectedErrors(result, starts);
             result.Status = "PASS";
         }
         catch (CaseBlocked e)
@@ -140,19 +236,62 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
         {
             result.Status = "FAIL";
             result.Detail = e.Message;
+            if (e is CaseFailure { Evidence: { } evidence }) result.Evidence = evidence.DeepClone();
             throw new CaseFailure($"{id} failed: {e.Message}");
         }
         finally
         {
+            EndLines();
             result.Seconds = Math.Round(watch.Elapsed.TotalSeconds, 1);
             RunStatus.Current.CaseEnded();
             End($"{(result.Status == "NOT RUN" ? "INTERRUPTED" : result.Status)} {result.Seconds}s");
         }
     }
 
-    /// <summary>Marks the case BLOCKED, without running it, when a DLC it needs is not active in every game.</summary>
+    /// <summary>
+    /// Fails a case that passed when an error it expects has not reached any game's log since the case started, after
+    /// <see cref="ExpectedErrorWait"/>: a refused request's error may be written after the request returns.
+    /// </summary>
+    private async Task AwaitExpectedErrors(CaseResult result, Dictionary<string, int> starts)
+    {
+        if (result.ExpectedErrors.Count == 0) return;
+        var deadline = DateTime.UtcNow + ExpectedErrorWait;
+        while (true)
+        {
+            var logged = LoggingPeers.SelectMany(p => Acceptance.NumberedErrors(ReadLog(p.LogPath), ErrorMarkers)
+                .Where(e => e.Index >= starts[p.Role]).Select(e => e.Key)).ToList();
+            var missing = result.ExpectedErrors.Where(p => !logged.Any(p.IsMatch)).ToList();
+            if (missing.Count == 0) return;
+            if (DateTime.UtcNow >= deadline)
+                throw new CaseFailure($"No game logged the expected {(missing.Count == 1 ? "error" : "errors")} "
+                    + string.Join(", ", missing.Select(p => $"/{p}/")) + $" in {ExpectedErrorWait.TotalSeconds:0.#} s");
+            await Task.Delay(250, ct);
+        }
+    }
+
+    // Shared read: the game still writes its log.
+    private static string ReadLog(string path)
+    {
+        if (!File.Exists(path)) return "";
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return new StreamReader(stream).ReadToEnd();
+    }
+
+    // The lines a log has so far: its line breaks, as the report splits it.
+    private static int LineCount(string path) => ReadLog(path).Count(c => c == '\n');
+
+    /// <summary>
+    /// Marks the case BLOCKED, without running it, when it needs a drawn window (<see cref="CaseResult.NeedsWindow"/>) in
+    /// a headless run, or when a DLC it needs is not active in every game.
+    /// </summary>
     protected async Task<bool> Blocked(CaseResult result, Dlc[] needs)
     {
+        if (result.NeedsWindow && Peers.Any(p => p.Headless))
+        {
+            result.Status = "BLOCKED";
+            result.Detail = "needs a drawn window, and the games of a headless run have none. Run it without --headless";
+            return true;
+        }
         if (needs.Length == 0) return false;
         IEnumerable<Dlc>? active = null;
         foreach (var peer in Peers)
@@ -170,10 +309,11 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
     protected async Task Until(Func<Task<bool>> probe, int timeoutSeconds, string failure)
     {
         var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
+        var looks = new Looks();
         while (!await probe())
         {
             if (DateTime.UtcNow >= deadline) throw new TimeoutException(failure);
-            await Task.Delay(500, ct);
+            await looks.NextAsync(ct);
         }
     }
 
@@ -188,9 +328,38 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
         var loaded = await peer.RequestAsync("save load", "loaded",
             new JsonObject { ["state"] = state?.DeepClone() ?? new JsonObject() }, ct, timeoutSeconds);
         await peer.WaitReadyAsync(playing: true, TimeSpan.FromSeconds(timeoutSeconds), ct);
+        // The game counts as playing a moment before the load is over, and has no state to report until then.
+        await Until(async () => (int?)(await peer.SnapshotAsync(ct))["game_tick"] != -1, timeoutSeconds,
+            $"The {peer.Role} game loaded its save, but has no state to report");
         Acceptance.AssertLoadedUnchanged(loaded);
         return loaded;
     }
+
+    /// <summary>
+    /// Names the mod a stack points at, as a failure detail: "likely culprit: &lt;mod&gt; (&lt;package ID&gt;), at
+    /// &lt;frame&gt;", the mod whose assembly holds the first of the frames outside the game, the runtime, Harmony and the
+    /// harness, as the game resolves it; or why no mod could be attributed. <paramref name="source"/> says what the frames
+    /// come from.
+    /// </summary>
+    protected async Task<string> AttributeAsync(Peer peer, IReadOnlyList<string> frames, string source)
+    {
+        if (frames.Count == 0) return $"no mod could be attributed: {source} has no stack";
+        try
+        {
+            var found = await peer.RequestAsync("attribute", "attributed",
+                new JsonObject { ["frames"] = new JsonArray(frames.Select(f => (JsonNode)f).ToArray()) }, ct);
+            return found["mod"] == null
+                ? $"no mod could be attributed: every frame of {source} is the game's, Harmony's or the harness's"
+                : $"likely culprit: {found["mod"]} ({found["package_id"]}), at {Frame((string?)found["frame"])}, from {source}";
+        }
+        catch (TimeoutException)
+        {
+            return $"no mod could be attributed: the {peer.Role} game did not answer";
+        }
+    }
+
+    // A stack line without its leading "at ", so it reads after "at" in a message.
+    private static string Frame(string? frame) => frame is { } f && f.StartsWith("at ") ? f[3..] : frame ?? "";
 
     /// <summary>Runs the work on every game in turn.</summary>
     protected async Task<JsonObject[]> Each(Func<Peer, Task<JsonObject>> work)
@@ -214,6 +383,81 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
     /// <summary>Opens the right-click menu at a named thing and closes it unchosen; reports its options and their keys.</summary>
     protected Task<JsonObject> OpenRightClickMenu(Peer peer, string at) =>
         peer.RequestAsync("right click", "right_clicked", new JsonObject { ["at"] = at, ["open_only"] = true }, ct);
+
+    /// <summary>
+    /// Orders a named caravan to a named world object, as one game's player does with a right click: with
+    /// <paramref name="pick"/>, by the option of the object's menu labelled with the translation of that key, such as
+    /// AttackSettlement; <paramref name="text"/> tells apart options of the same key. Without it, to the object's tile.
+    /// </summary>
+    protected Task<JsonObject> SendCaravan(Peer peer, string caravan, string to, string? pick = null, string? text = null) =>
+        peer.RequestAsync("send caravan", "caravan_sent",
+            new JsonObject { ["caravan"] = caravan, ["to"] = to, ["pick"] = pick, ["text"] = text }, ct);
+
+    /// <summary>
+    /// Orders a named caravan to a tile, by its ID, as one game's player does with a right click; without one, to the free
+    /// tile next to it with the lowest ID that it can reach.
+    /// </summary>
+    protected Task<JsonObject> SendCaravanToTile(Peer peer, string caravan, int? tile = null) =>
+        peer.RequestAsync("send caravan", "caravan_sent",
+            new JsonObject { ["caravan"] = caravan, ["tile"] = tile, ["neighbour"] = tile == null }, ct);
+
+    /// <summary>
+    /// Fires an incident, by its def's name, on a named caravan (<paramref name="worldObject"/>) or map, by default the
+    /// home map, for the player of this game. With <paramref name="check"/> it only happens when the game says that it may
+    /// happen now. The answer holds "allowed", null without a check, and "fired".
+    /// </summary>
+    protected Task<JsonObject> FireIncident(Peer peer, string incident, string? worldObject = null, string? map = null,
+        double? points = null, bool check = false) =>
+        peer.RequestAsync("incident", "incident", new JsonObject
+        {
+            ["incident"] = incident, ["world_object"] = worldObject, ["map"] = map, ["points"] = points, ["check"] = check,
+        }, ct, timeoutSeconds: 60);
+
+    /// <summary>
+    /// Brings a named trader for both players: a ship for an orbital <paramref name="kind"/> (a TraderKindDef), such as
+    /// Orbital_BulkGoods, otherwise a caravan that walks in, such as Caravan_Outlander_BulkGoods. It has at least the
+    /// <paramref name="stock"/> of each def. Fails when the game brings none.
+    /// </summary>
+    protected async Task<JsonObject> BringTrader(Peer peer, string name, string kind, string? map = null, params (string Def, int Count)[] stock)
+    {
+        var brought = await peer.RequestAsync("trader", "trader",
+            new JsonObject { ["name"] = name, ["kind"] = kind, ["map"] = map, ["stock"] = Counts(stock) }, ct, timeoutSeconds: 60);
+        return (bool?)brought["arrived"] == true ? brought
+            : throw new CaseFailure($"The game brought no {kind} trader", brought.DeepClone());
+    }
+
+    /// <summary>
+    /// Orders a named colonist to trade with a named trader, as one game's player does with a right click: on the trader, or
+    /// for a ship on the named comms console. The trade opens once the colonist is there.
+    /// </summary>
+    protected Task<JsonObject> OrderTrade(Peer peer, string negotiator, string trader, string? console = null) =>
+        peer.RequestAsync("trade", "trade_ordered",
+            new JsonObject { ["trader"] = trader, ["negotiator"] = negotiator, ["console"] = console }, ct);
+
+    /// <summary>Sets how many of each def the open trade with a named trader buys (more than 0) or sells (less than 0).</summary>
+    protected Task<JsonObject> SetTradeCounts(Peer peer, string trader, params (string Def, int Count)[] counts) =>
+        peer.RequestAsync("trade", "trade_counts", new JsonObject { ["trader"] = trader, ["counts"] = Counts(counts) }, ct);
+
+    /// <summary>
+    /// Accepts the open trade with a named trader, which closes it. The answer holds "counts", what it moves, "paid", the
+    /// silver the colony pays, and "trader_short", whether the trader cannot pay the whole price.
+    /// </summary>
+    protected Task<JsonObject> AcceptTrade(Peer peer, string trader) =>
+        peer.RequestAsync("trade", "trade_accepted", new JsonObject { ["trader"] = trader, ["accept"] = true }, ct);
+
+    private static JsonObject Counts((string Def, int Count)[] counts) =>
+        new(counts.Select(c => KeyValuePair.Create(c.Def, (JsonNode?)c.Count)));
+
+    /// <summary>One game's open dialogs, the topmost first, each with its text and its options with their keys.</summary>
+    protected async Task<JsonArray> OpenDialogs(Peer peer) =>
+        (JsonArray)(await peer.RequestAsync("dialog", "dialogs", new JsonObject(), ct))["dialogs"]!.DeepClone();
+
+    /// <summary>
+    /// Chooses the option of one game's topmost dialog labelled with the translation of a key, as a click does;
+    /// <paramref name="text"/> tells apart options of the same key.
+    /// </summary>
+    protected Task<JsonObject> PickInDialog(Peer peer, string pick, string? text = null) =>
+        peer.RequestAsync("dialog", "dialog_picked", new JsonObject { ["pick"] = pick, ["text"] = text }, ct);
 
     /// <summary>
     /// Opens an inspect tab for a named thing on one game, as a player does, and inside its draw changes a field,
@@ -257,24 +501,71 @@ internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken c
     /// <summary>A gui request on one game, which waits for the game to draw it.</summary>
     protected Task<JsonObject> GuiRequest(Peer peer, JsonObject request) => WaitDrawn(peer, "gui", "gui_set", request);
 
-    /// <summary>An action that waits for the game to draw something: BLOCKED when the game draws nothing.</summary>
-    private async Task<JsonObject> WaitDrawn(Peer peer, string action, string phase, JsonObject request)
+    /// <summary>
+    /// An action that waits for the game to draw something: BLOCKED when the game draws nothing until the timeout.
+    /// <paramref name="status"/> then tells what the request waits for: an action that answers with a "gui_status"
+    /// event as "gui status" does. A case pack's own one can also drop the request, so that the next can start.
+    /// </summary>
+    protected async Task<JsonObject> WaitDrawn(Peer peer, string action, string phase, JsonObject request,
+        int timeoutSeconds = 15, string status = "gui status")
     {
+        // Never drawn, so not worth the wait. A case marked with NeedsWindow does not get here.
+        if (peer.Headless)
+            throw new CaseBlocked($"'{action}' waits for the {peer.Role} game to draw, and a headless game draws nothing. "
+                + "Run it without --headless");
         try
         {
-            return await peer.RequestAsync(action, phase, request, ct);
+            return await peer.RequestAsync(action, phase, request, ct, timeoutSeconds);
         }
-        catch (TimeoutException)
+        catch (TimeoutException e)
         {
-            var status = await peer.EventAsync("gui status", "gui_status", ct);
-            if ((string?)status["error"] is { } error)
+            JsonObject report;
+            try
+            {
+                report = await peer.EventAsync(status, "gui_status", ct);
+            }
+            catch (Exception again) when (again is TimeoutException or InvalidOperationException)
+            {
+                // The game may hang or be gone: the request's own failure comes first.
+                throw new CaseFailure($"{peer.Role} did not make the change: {e.Message}; then '{status}' failed: {again.Message}");
+            }
+            if ((string?)report["error"] is { } error)
                 throw new CaseFailure($"{peer.Role} did not make the change: {error}");
-            // RimWorld 1.7's engine runs no OnGUI for a covered or hidden game window.
-            if ((int?)status["events"] == 0)
-                throw new CaseBlocked($"the {peer.Role} game ran no OnGUI: its window was covered or minimized, "
-                    + "and RimWorld 1.7 draws no UI for a window that is not shown. Keep both game windows visible");
-            throw new CaseFailure($"{peer.Role} did not make the change: {status.ToJsonString()}");
+            // RimWorld 1.7's engine runs no OnGUI for a window that is not shown. No events prove that only while the
+            // request waits to be drawn: one that never started counts none either.
+            if ((int?)report["events"] == 0 && (bool?)report["waiting"] == true)
+                throw new CaseBlocked($"the {peer.Role} game drew nothing: 0 OnGUI events in {timeoutSeconds} s while "
+                    + $"'{action}' waited. RimWorld 1.7 draws no UI for a window that is not shown. Keep both game windows "
+                    + "visible, the session unlocked and the display on, and run the suite again");
+            throw new CaseFailure($"{peer.Role} did not make the change: {e.Message}; {report.ToJsonString()}");
         }
+    }
+
+    /// <summary>
+    /// Runs a case's work, then its cleanup, also after the work failed. Unlike in a <c>finally</c>, a cleanup that fails
+    /// too does not replace the work's own outcome and evidence; it is only printed.
+    /// </summary>
+    protected static async Task<T> WithCleanup<T>(Func<Task<T>> work, Func<Task> cleanup)
+    {
+        T result;
+        try
+        {
+            result = await work();
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            try
+            {
+                await cleanup();
+            }
+            catch (Exception again) when (again is not OperationCanceledException)
+            {
+                Console.WriteLine("The cleanup after a failure failed too: " + again.Message);
+            }
+            throw;
+        }
+        await cleanup();
+        return result;
     }
 
     protected static int I(JsonObject value, string key) => (int)value[key]!;

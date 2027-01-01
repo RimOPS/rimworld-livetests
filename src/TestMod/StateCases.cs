@@ -22,18 +22,47 @@ public static partial class Actions
     /// "designations", named things: the designations on them and on their cell;
     /// "jobs", named pawns: their current job's def, load ID and targets, and the things it queues with their counts,
     /// such as a bill job's ingredients;
+    /// "world_objects", named world objects: whether they exist, their def, tile, faction, a caravan's pawns, and what they
+    /// save;
+    /// "traders", named traders (see <c>Live: trader</c>): whether they exist and can trade now, and their goods, by def and
+    /// by stack;
+    /// "items", names of ThingDefs: how many the colonies have on their maps, and each stack with its place and what holds it,
+    /// such as a drop pod;
     /// "components", full type names: the map, game and world components of that type, saved through
     /// Scribe. A name no loaded type has, or a type with no component, fails the action with the name;
     /// "defs", a list of {"def": def type, such as "RecipeDef", "name": def name, "fields": dotted paths}: the fields'
     /// values, keyed "RecipeDef/Make_StoneBlocksGranite", for mods that write defs from their settings.
     /// A case pack's own groups, registered in <see cref="StateGroups"/>, are asked for by their name the same way.
-    /// A name that is neither fails the action with the name.
+    /// A name that is neither fails the action with the name. Without a game to read, such as while the game leaves or
+    /// loads one, "tick" is -1 and every group null.
     /// For example {"bills": ["stove"], "jobs": ["cook"], "components": ["RimWorld.MapComponent_X"]}.
     /// </summary>
-    [DebugAction(Category, "Live: state", allowedGameStates = AllowedGameStates.PlayingOnMap)]
-    public static void State() => Emit("state", StateOf(Request()));
+    [DebugAction(Category, "Live: state", allowedGameStates = AllowedGameStates.Invalid)]
+    public static void State() => ReportState(Request());
 
-    private static readonly string[] BuiltInGroups = { "areas", "work", "bills", "designations", "jobs", "components", "defs" };
+    // A load reports its state from the loading thread through StateOf, which therefore does not ask whether the game is
+    // ready.
+    private static void ReportState(JsonElement request) => Emit("state", GameReady ? StateOf(request) : NoState(request));
+
+    // Without a game every group asked for is null.
+    private static Dictionary<string, object> NoState(JsonElement request)
+    {
+        RequireKnownGroups(request);
+        var state = new Dictionary<string, object> { ["tick"] = -1 };
+        if (request.ValueKind == JsonValueKind.Object)
+            foreach (var group in request.EnumerateObject()) state[group.Name] = null;
+        return state;
+    }
+
+    private static void RequireKnownGroups(JsonElement request)
+    {
+        if (request.ValueKind != JsonValueKind.Object) return;
+        foreach (var group in request.EnumerateObject().Select(p => p.Name))
+            Require(BuiltInGroups.Contains(group) || StateGroups.ContainsKey(group),
+                $"No state group {group}. Groups: {string.Join(", ", BuiltInGroups.Concat(StateGroups.Keys))}");
+    }
+
+    private static readonly string[] BuiltInGroups = { "areas", "work", "bills", "designations", "jobs", "world_objects", "traders", "items", "components", "defs" };
 
     /// <summary>
     /// A case pack's state groups, by the name a request gives them: each takes the request's value under that name
@@ -48,9 +77,7 @@ public static partial class Actions
     {
         var state = new Dictionary<string, object> { ["tick"] = Find.TickManager.TicksGame };
         if (request.ValueKind != JsonValueKind.Object) return state;
-        foreach (var group in request.EnumerateObject().Select(p => p.Name))
-            Require(BuiltInGroups.Contains(group) || StateGroups.ContainsKey(group),
-                $"No state group {group}. Groups: {string.Join(", ", BuiltInGroups.Concat(StateGroups.Keys))}");
+        RequireKnownGroups(request);
         if (request.TryGetProperty("areas", out var areas))
             state["areas"] = areas.EnumerateArray().Select(a =>
             {
@@ -67,6 +94,12 @@ public static partial class Actions
             state["designations"] = Names(designations).ToDictionary(n => n, n => (object)DesignationsOf(n));
         if (request.TryGetProperty("jobs", out var jobs))
             state["jobs"] = Names(jobs).ToDictionary(n => n, n => CurrentJob(n));
+        if (request.TryGetProperty("world_objects", out var worldObjects))
+            state["world_objects"] = Names(worldObjects).ToDictionary(n => n, WorldObjectState);
+        if (request.TryGetProperty("traders", out var traders))
+            state["traders"] = Names(traders).ToDictionary(n => n, TraderState);
+        if (request.TryGetProperty("items", out var items))
+            state["items"] = Names(items).ToDictionary(n => n, ColonyItems);
         if (request.TryGetProperty("components", out var components))
             state["components"] = Names(components).ToDictionary(n => n, n => (object)Components(n));
         if (request.TryGetProperty("defs", out var defs))

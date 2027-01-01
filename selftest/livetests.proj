@@ -1,0 +1,23 @@
+<Project>
+  <!--
+    The harness's own live tests: a case pack like that of any other repo, but built with the harness it lies in instead of
+    a pinned one. Multiplayer is the only mod.
+
+    With the pinned Multiplayer, which the build and the runner download (the README's "Developing" says how to start it):
+
+      dotnet msbuild selftest/livetests.proj -t:Build
+
+    With a Multiplayer of your own, as a runner for each system that has it inside:
+
+      dotnet msbuild selftest/livetests.proj -t:Bundle -p:LiveTestsMods=<packaged Multiplayer folder>
+        -p:LiveTestsStamp=local -p:LiveTestsOutput=<folder>
+  -->
+  <PropertyGroup>
+    <LiveTestsHarnessSource>$(MSBuildThisFileDirectory)..</LiveTestsHarnessSource>
+    <LiveTestsModules>multiplayer</LiveTestsModules>
+    <LiveTestsExecutable>harness-livetests</LiveTestsExecutable>
+    <LiveTestsDownloadName>Harness-livetests</LiveTestsDownloadName>
+    <LiveTestsArtifacts>$(MSBuildThisFileDirectory)../artifacts/selftest</LiveTestsArtifacts>
+  </PropertyGroup>
+  <Import Project="../wrapper/livetests-wrapper.targets" />
+</Project>

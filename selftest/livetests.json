@@ -1,0 +1,10 @@
+{
+  "name": "Live test harness",
+  "issues": "RimOPS/rimworld-livetests",
+  "mods": [
+    {
+      "packageId": "rwmt.multiplayer", "name": "Multiplayer", "embed": true,
+      "release": "RimOPS/Multiplayer@integration-latest", "asset": "Multiplayer-mod-*.zip"
+    }
+  ]
+}

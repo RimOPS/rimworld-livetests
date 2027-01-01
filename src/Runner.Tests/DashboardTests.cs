@@ -116,7 +116,7 @@ public class DashboardTests
         status.Describe("My Mod");
         status.Print("out", "hello");
         var port = FreePort();
-        var dashboard = Dashboard.Start(port, status);
+        var dashboard = Program.StartDashboard(Options.Parse([]), port.ToString(), null, status, new StringWriter())!;
         try
         {
             Assert.That(dashboard.Url, Is.EqualTo($"http://{(OperatingSystem.IsWindows() ? "localhost" : "127.0.0.1")}:{port}/"));
@@ -153,7 +153,7 @@ public class DashboardTests
         using var http = new HttpClient();
         async Task<string> RunIdOf(RunStatus status)
         {
-            var dashboard = Dashboard.Start(port, status);
+            var dashboard = StartOnExplicitPort(port, status);
             try
             {
                 status.Abort("PASS", "done", 0);
@@ -171,18 +171,149 @@ public class DashboardTests
     }
 
     [Test]
-    public void APortInUseIsASetupError()
+    public void HostOptionWinsOverTheVariable()
     {
+        Assert.That(Options.Parse([]).DashboardHost(null), Is.Null);
+        Assert.That(Options.Parse([]).DashboardHost(" "), Is.Null);
+        Assert.That(Options.Parse([]).DashboardHost(" 10.0.0.4 "), Is.EqualTo(IPAddress.Parse("10.0.0.4")));
+        Assert.That(Options.Parse(["--dashboard-host", "10.0.0.3"]).DashboardHost("10.0.0.4"), Is.EqualTo(IPAddress.Parse("10.0.0.3")));
+    }
+
+    [TestCase("*")]
+    [TestCase("+")]
+    [TestCase("0.0.0.0")]
+    [TestCase("0.0.0.1")]
+    [TestCase("224.0.0.1")]
+    [TestCase("255.255.255.255")]
+    [TestCase("10.1")]
+    [TestCase("167772163")]
+    [TestCase("010.0.0.3")]
+    [TestCase("10.0.0.3:7373")]
+    [TestCase("localhost")]
+    [TestCase("::")]
+    [TestCase("::1")]
+    public void AHostThatIsNotOneIPv4AddressIsRefused(string value)
+    {
+        var option = Assert.Throws<SetupException>(() => Options.Parse(["--dashboard-host", value]));
+        Assert.That(option!.Message, Does.Contain("--dashboard-host needs one IPv4 address").And.Contain("not " + value));
+        var variable = Assert.Throws<SetupException>(() => Options.Parse([]).DashboardHost(value));
+        Assert.That(variable!.Message, Does.Contain("LIVETESTS_HOST needs one IPv4 address").And.Contain("not " + value));
+    }
+
+    [Test]
+    public void AHostWithoutAPortIsRefusedAsAnOptionAndIgnoredAsAVariable()
+    {
+        var output = new StringWriter();
+        var e = Assert.Throws<SetupException>(() =>
+            Program.StartDashboard(Options.Parse(["--dashboard-host", "10.0.0.3"]), null, null, new RunStatus(), output));
+        Assert.That(e!.Message, Does.Contain("--port").And.Contain("LIVETESTS_PORT"));
+        Assert.That(Program.StartDashboard(Options.Parse([]), null, "10.0.0.3", new RunStatus(), output), Is.Null);
+        Assert.That(output.ToString(), Is.Empty);
+    }
+
+    [Test]
+    public async Task ListensOnTheChosenAddressOnlyAndAnswersNoOtherHost()
+    {
+        var other = IPAddress.Parse("127.0.0.2");
+        if (!HasAddress(other)) Assert.Ignore("This computer does not have 127.0.0.2; Linux and Windows do.");
         var port = FreePort();
-        var first = Dashboard.Start(port, new RunStatus());
+        var output = new StringWriter();
+        var options = Options.Parse(["--port", port.ToString(), "--dashboard-host", "127.0.0.2"]);
+        Dashboard dashboard;
         try
         {
-            Assert.Throws<SetupException>(() => Dashboard.Start(port, new RunStatus()));
+            dashboard = Program.StartDashboard(options, null, null, new RunStatus(), output)!;
+        }
+        catch (SetupException e) when (OperatingSystem.IsWindows() && e.Message.Contains("netsh"))
+        {
+            Assert.Ignore("Windows lets only an administrator listen on 127.0.0.2: " + e.Message);
+            throw;
+        }
+        try
+        {
+            Assert.That(dashboard.Url, Is.EqualTo($"http://127.0.0.2:{port}/"));
+            Assert.That(output.ToString(), Is.EqualTo($"Dashboard: http://127.0.0.2:{port}/{Environment.NewLine}"));
+            using var http = new HttpClient();
+            Assert.That((await http.GetAsync(dashboard.Url)).StatusCode, Is.EqualTo(HttpStatusCode.OK));
+
+            using var elsewhere = new TcpClient();
+            Assert.That(async () => await elsewhere.ConnectAsync(IPAddress.Loopback, port), Throws.InstanceOf<SocketException>());
+            using var loopback = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/api/status");
+            Assert.That(await IsServedAsync(http, loopback), Is.False);
+
+            foreach (var host in new[] { "rebind.example", "127.0.0.1", "localhost" })
+            {
+                using var foreign = new HttpRequestMessage(HttpMethod.Get, dashboard.Url + "api/status");
+                foreign.Headers.Host = $"{host}:{port}";
+                // .NET's own listener refuses the name itself, before the dashboard's check; Windows' leaves it to the check.
+                using var answer = await http.SendAsync(foreign);
+                Assert.That(answer.StatusCode,
+                    Is.EqualTo(OperatingSystem.IsWindows() ? HttpStatusCode.Forbidden : HttpStatusCode.NotFound), host);
+            }
         }
         finally
         {
-            first.DisposeAsync().AsTask().Wait();
+            await dashboard.DisposeAsync();
         }
+    }
+
+    [Test]
+    public void TheCommandThatAllowsAnAddressNamesTheUserInsteadOfAShellsVariable()
+    {
+        var text = Dashboard.AllowAddress("http://10.0.0.3:7373/", @"PC\Some One");
+        Assert.That(text, Does.EndWith("netsh http add urlacl url=http://10.0.0.3:7373/ user=\"PC\\Some One\""));
+        Assert.That(text, Does.Not.Contain("%").And.Not.Contain("$"));
+    }
+
+    [Test]
+    public void AMissingAddressIsAWarningThatNamesIt()
+    {
+        // Reserved for documentation (RFC 5737), so no computer has it.
+        var output = new StringWriter();
+        var options = Options.Parse(["--port", FreePort().ToString(), "--dashboard-host", "192.0.2.1"]);
+        Assert.That(Program.StartDashboard(options, null, null, new RunStatus(), output), Is.Null);
+        Assert.That(output.ToString(), Does.StartWith("Warning:").And.Contain("192.0.2.1").And.Not.Contain("Dashboard: http"));
+    }
+
+    private static Dashboard StartOnExplicitPort(int port, RunStatus status) =>
+        Program.StartDashboard(Options.Parse(["--port", port.ToString()]), null, null, status, new StringWriter())!;
+
+    [Test]
+    public async Task EnvironmentPortHeldByAnotherServiceIsAWarning()
+    {
+        using var service = new TcpListener(IPAddress.Loopback, 0);
+        service.Start();
+        var port = ((IPEndPoint)service.LocalEndpoint).Port;
+        var output = new StringWriter();
+        await using var dashboard = Program.StartDashboard(Options.Parse([]), port.ToString(), null, new RunStatus(), output);
+        Assert.That(dashboard, Is.Null);
+        Assert.That(output.ToString(), Does.StartWith("Warning:").And.Contain($"LIVETESTS_PORT={port}"));
+    }
+
+    [Test]
+    public async Task BusyEnvironmentPortWarnsAndSkipsTheDashboard()
+    {
+        var port = FreePort();
+        await using var first = StartOnExplicitPort(port, new RunStatus());
+        var output = new StringWriter();
+        await using var dashboard = Program.StartDashboard(Options.Parse([]), port.ToString(), null, new RunStatus(), output);
+        Assert.That(dashboard, Is.Null);
+        Assert.That(output.ToString(), Does.StartWith("Warning:").And.Contain($"LIVETESTS_PORT={port}")
+            .And.Contain("in use or reserved").And.Contain("without the dashboard").And.Not.Contain("Dashboard: http"));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task BusyExplicitPortFailsSetupEvenWithAnEnvironmentPort(bool variableSet)
+    {
+        var port = FreePort();
+        await using var first = StartOnExplicitPort(port, new RunStatus());
+        var output = new StringWriter();
+        var options = Options.Parse(["--port", port.ToString()]);
+        var e = Assert.Throws<SetupException>(() =>
+            Program.StartDashboard(options, variableSet ? port.ToString() : null, null, new RunStatus(), output));
+        Assert.That(e!.Message, Does.Contain(port.ToString()).And.Contain("--port").And.Not.Contain("LIVETESTS_PORT"));
+        Assert.That(output.ToString(), Is.Empty);
     }
 
     // Windows' HTTP service refuses a name it does not serve itself: 400, then it closes the connection. Where a network
@@ -199,6 +330,24 @@ public class DashboardTests
         catch (Exception e) when (e is HttpRequestException or OperationCanceledException)
         {
             return false;
+        }
+    }
+
+    private static bool HasAddress(IPAddress address)
+    {
+        var listener = new TcpListener(address, 0);
+        try
+        {
+            listener.Start();
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
+        finally
+        {
+            listener.Stop();
         }
     }
 
