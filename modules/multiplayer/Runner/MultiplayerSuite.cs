@@ -10,8 +10,8 @@ namespace LiveTests.Runner;
 internal abstract partial class MultiplayerSuite(Peer hostPeer, Peer clientPeer, CancellationToken token)
     : SuiteBase([hostPeer, clientPeer], token)
 {
-    /// <summary>Hardcoded in the test mod's host and join actions.</summary>
-    public const int Port = 30512;
+    /// <summary>The test mod's host and join actions read the same variable.</summary>
+    public static int Port => Poc.HostPort;
 
     public static readonly ModRequirement Multiplayer = new("rwmt.multiplayer", "Multiplayer", "https://github.com/rwmt/Multiplayer");
 

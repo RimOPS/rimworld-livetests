@@ -61,8 +61,12 @@ internal sealed record GameInstall(string Root, string Executable, string ModsDi
 
     /// <summary>The library's Workshop items for RimWorld, beside steamapps/common; null outside Steam.</summary>
     public string? WorkshopDir =>
-        Path.GetFullPath(Path.Combine(IsApp(Root) ? Path.GetDirectoryName(Root)! : Root, "..", "..", "workshop", "content", SteamAppId))
-            is var dir && Directory.Exists(dir) ? dir : null;
+        WorkshopBeside(Poc.OriginalGame ?? Root) is var dir && Directory.Exists(dir) ? dir
+            // Without this, every Workshop mod would count as missing and be downloaded through Steam again.
+            : Poc.OriginalGame == null ? null : throw new SetupException($"{Poc.OriginalGameVariable}: no Workshop folder at {dir}.");
+
+    internal static string WorkshopBeside(string root) =>
+        Path.GetFullPath(Path.Combine(IsApp(root) ? Path.GetDirectoryName(root)! : root, "..", "..", "workshop", "content", SteamAppId));
 
     /// <summary>
     /// The player's own engine logs. The .NET builds of 1.7 rotate Logs/Player.log of the player's data folder to

@@ -418,7 +418,7 @@ internal sealed class Run(Options options, string workDir, Journal journal)
         var peers = suiteDefinition.Peers.Select(spec => new Peer(spec.Role, suiteDir, journal, evidence) { Headless = options.Headless, FastClock = options.FastClock }).ToList();
         foreach (var peer in peers) status.SetGame(peer.Role, "not started");
         // The .NET builds of 1.7 also write the player's own Player.log, whatever -logFile says.
-        for (var i = 0; i < game.PlayerLogs.Count; i++)
+        for (var i = 0; i < game.PlayerLogs.Count && !Poc.LeavePlayerLogs; i++)
             journal.BackUp(game.PlayerLogs[i], Path.Combine(workDir, "state", "backup"), $"{i}-{Path.GetFileName(game.PlayerLogs[i])}");
         Report? report = null;
         try

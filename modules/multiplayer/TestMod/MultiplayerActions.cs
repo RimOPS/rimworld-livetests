@@ -182,8 +182,11 @@ public static partial class Actions
         }
     }
 
+    /// <summary>30512, or another one for a second run at the same time, which the runner checks and passes on.</summary>
+    private static readonly int HostPort = int.Parse(System.Environment.GetEnvironmentVariable("LIVETEST_HOST_PORT") is { Length: > 0 } port ? port : "30512");
+
     /// <summary>
-    /// Hosts the colony on port 30512. With {"sync_configs": true} the server sends the host's mod settings to a
+    /// Hosts the colony on <see cref="HostPort"/>. With {"sync_configs": true} the server sends the host's mod settings to a
     /// joining client, which then has to match them; by default it sends none. With {"desync_traces": true} the games
     /// record desync traces, with their stacks; the client's join must ask for them too. With {"multifaction": true} the
     /// game holds several colonies: a joining client is a spectator until it founds or takes one. {"async_time": false}
@@ -205,7 +208,7 @@ public static partial class Actions
         var settings = new ServerSettings
         {
             gameName = "Multiplayer API live tests", direct = true,
-            directAddress = "127.0.0.1:30512", lan = false, steam = false,
+            directAddress = "127.0.0.1:" + HostPort, lan = false, steam = false,
             syncConfigs = isObject && Flag(request, "sync_configs"), debugMode = true, devModeScope = DevModeScope.Everyone,
             // The suites set the speed themselves: a threat letter, such as a map's ancient danger trigger, must not pause
             // a case's clock behind its back.
@@ -219,13 +222,13 @@ public static partial class Actions
         Require(HostWindow.HostProgrammatically(settings), "Host startup was rejected");
         Emit("host_requested", new
         {
-            port = 30512, sync_configs = settings.syncConfigs, desync_traces = traces, multifaction = settings.multifaction,
+            port = HostPort, sync_configs = settings.syncConfigs, desync_traces = traces, multifaction = settings.multifaction,
             async_time = settings.asyncTime, arbiter,
         });
     }
 
     /// <summary>
-    /// Joins the host on port 30512. {"configs": "accept"} or {"configs": "decline"} answers the window shown when the
+    /// Joins the host on <see cref="HostPort"/>. {"configs": "accept"} or {"configs": "decline"} answers the window shown when the
     /// host syncs configs and this game's mod settings differ, and a join_configs event reports the comparison: decline
     /// connects anyway with this game's settings; accept saves the host's settings and reports, in "restart", what
     /// Multiplayer hands the game it restarts, for the runner to restart this one. {"desync_traces": true} records
@@ -241,7 +244,7 @@ public static partial class Actions
         var traces = isObject && Flag(request, "desync_traces");
         if (traces) TraceDesyncs();
         ClientUtil.DoubleLongEvent(() =>
-            ClientUtil.TryConnectWithWindow(ConnectorRegistry.LiteNet("127.0.0.1", 30512), false), "MpConnecting");
-        Emit("join_requested", new { port = 30512, desync_traces = traces });
+            ClientUtil.TryConnectWithWindow(ConnectorRegistry.LiteNet("127.0.0.1", HostPort), false), "MpConnecting");
+        Emit("join_requested", new { port = HostPort, desync_traces = traces });
     }
 }
