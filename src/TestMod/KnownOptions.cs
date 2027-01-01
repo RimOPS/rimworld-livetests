@@ -2,6 +2,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
@@ -18,10 +19,11 @@ namespace LiveTests;
 /// it outside the game.
 /// </summary>
 /// <param name="assembly">The test mod.</param>
-/// <param name="warn">
-/// Takes the one warning that some code can't be read. Every option then counts as known, as that code may read it.
+/// <param name="fail">
+/// Takes the one message that some code can't be read. Every option then counts as known, as that code may read it. Code
+/// that needs a mod which this game didn't load is left out without a message: it can't run in this game either.
 /// </param>
-internal sealed class KnownOptions(Assembly assembly, Action<string> warn)
+internal sealed class KnownOptions(Assembly assembly, Action<string> fail)
 {
     private const BindingFlags Declared = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public
         | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
@@ -38,6 +40,9 @@ internal sealed class KnownOptions(Assembly assembly, Action<string> warn)
     private readonly Module module = assembly.ManifestModule;
     private readonly Dictionary<int, Code> codes = [];
     private readonly Dictionary<int, FieldInfo> fields = [];
+
+    // The fields that can keep a request.
+    private readonly HashSet<int> keepers = [];
 
     // The methods that use a field. A property's field is used by whoever calls the property.
     private readonly Dictionary<int, HashSet<int>> users = [];
@@ -84,7 +89,7 @@ internal sealed class KnownOptions(Assembly assembly, Action<string> warn)
                 if (fields[field].IsStatic) Follow(users[field]);
             foreach (var field in code.Uses)
             {
-                if (Holds(fields[field].FieldType, typeof(JsonElement), 3)) Follow(users[field]);
+                if (keepers.Contains(field)) Follow(users[field]);
                 Follow(InModule(Unnamed(fields[field])));
                 if (Registered(fields[field]) is not { } registered) continue;
                 // Registered under a name, such as the conditions of a wait. One that the request names is used. If it names
@@ -144,12 +149,22 @@ internal sealed class KnownOptions(Assembly assembly, Action<string> warn)
         try
         {
             methods.AddRange(assembly.GetTypes().SelectMany(MethodsOf));
-            foreach (var method in methods) codes[method.MetadataToken] = Read(reading = method);
+            var loaded = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetName().Name).ToHashSet();
+            var notLoaded = assembly.GetReferencedAssemblies().Where(a => !loaded.Contains(a.Name)).Select(a => a.FullName).ToList();
+            foreach (var method in methods)
+                try
+                {
+                    codes[method.MetadataToken] = Read(reading = method);
+                }
+                // In a game the runtime misses the type, in the unit tests the file. Both messages name the assembly.
+                catch (Exception e) when (e is TypeLoadException or FileNotFoundException && notLoaded.Any(e.Message.Contains))
+                {
+                }
         }
         catch (Exception e)
         {
             readable = false;
-            warn($"Unknown options are not noticed, as the code of {(reading == null ? "the test mod" : $"{reading.DeclaringType?.Name}.{reading.Name}")} can't be read: {e.Message}");
+            fail($"Unknown options are not noticed, as the code of {(reading == null ? "the test mod" : $"{reading.DeclaringType?.Name}.{reading.Name}")} can't be read: {e.Message}");
             return;
         }
         foreach (var (method, code) in codes)
@@ -158,7 +173,7 @@ internal sealed class KnownOptions(Assembly assembly, Action<string> warn)
         var getters = methods.Where(m => m.IsSpecialName && m.Name.StartsWith("get_", StringComparison.Ordinal))
             .Select(m => m.MetadataToken).ToHashSet();
         foreach (var (method, code) in codes)
-            foreach (var getter in code.Methods.Where(getters.Contains))
+            foreach (var getter in code.Methods.Where(m => getters.Contains(m) && codes.ContainsKey(m)))
                 foreach (var field in codes[getter].Uses) users[field].Add(method);
     }
 
@@ -181,6 +196,8 @@ internal sealed class KnownOptions(Assembly assembly, Action<string> warn)
                     if (opcode == OpCodes.Newobj) code.Makes.Add(Open(called.DeclaringType!));
                     break;
                 case FieldInfo field when field.Module == module:
+                    // Here, as the type can be of a mod that isn't loaded, and each time, as a generic field has many types.
+                    if (Holds(field.FieldType, typeof(JsonElement), 3)) keepers.Add(field.MetadataToken);
                     fields[field.MetadataToken] = field;
                     code.Uses.Add(field.MetadataToken);
                     if (opcode == OpCodes.Stsfld || opcode == OpCodes.Stfld) code.Writes.Add(field.MetadataToken);

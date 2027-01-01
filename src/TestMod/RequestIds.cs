@@ -38,7 +38,8 @@ public static partial class Actions
         return false;
     }
 
-    private static readonly KnownOptions Options = new(typeof(Actions).Assembly, text => Log.Warning($"[LIVE] {text}"));
+    // What stops the check is an error, as in ActionScanPatch: the run must not pass with options that nobody checked.
+    private static readonly KnownOptions Options = new(typeof(Actions).Assembly, text => Log.Error($"[LIVE] {text}"));
 
     // This assembly's actions by RIMAPI's ID for them, which is their assembly and signature in Base64 for URLs. Null if
     // they can't be listed.
@@ -53,7 +54,7 @@ public static partial class Actions
         }
         catch (Exception e)
         {
-            Log.Warning($"[LIVE] Unknown options are not noticed, as the test mod's actions can't be listed: {e.Message}");
+            Log.Error($"[LIVE] Unknown options are not noticed, as the test mod's actions can't be listed: {e.Message}");
             return null;
         }
     });
@@ -64,7 +65,7 @@ public static partial class Actions
         if (actionId == null || ActionsById.Value == null || !file.TryGetProperty("request", out var request)) return null;
         if (!ActionsById.Value.TryGetValue(actionId, out var action))
         {
-            Log.WarningOnce($"[LIVE] Unknown options are not noticed for {actionId}: RIMAPI's ID is none of a test mod's action",
+            Log.ErrorOnce($"[LIVE] Unknown options are not noticed for {actionId}: RIMAPI's ID is none of a test mod's action",
                 "LiveTests.UnknownOptions".GetHashCode());
             return null;
         }

@@ -161,13 +161,16 @@ action leads to: its helpers, closures and objects, a patch that reads what the 
 
 - An option that is read only in some situations is known in all of them.
 - Write an option's name as a text or a `const` in the code that reads it. One from a static list of names, or put
-  together while the game runs, counts as unknown.
+  together while the game runs, counts as unknown. So do two more that are valid: a name given as UTF-8
+  (`TryGetProperty("name"u8, ...)`), and one read by an object that a static field keeps under an interface type. The
+  failure names the option.
 - Register conditions and groups in a static dictionary from their name to the method, as `ExactConditions` is. A wait
   then knows only the options of its own condition.
 
 It does not notice a wrong name inside an object of the request, such as an entry of `areas`, as such names can be data.
 Nor does it notice an option whose name the same code uses for something else. If the code of the test mod can't be read,
-nothing is checked, and the game's log has a warning with the reason.
+or RIMAPI gives its actions other IDs, nothing is checked, so the run fails and its report has the reason under the log
+errors. Code that needs a mod which the game didn't load is left out, such as the Multiplayer module's in a one-game suite.
 
 RIMAPI lists and runs the actions (`/api/v1/dev/debug-actions`). Before it runs one it makes the debug menu's own
 check: an action declares the game states it needs (`allowedGameStates`), and one that needs a map

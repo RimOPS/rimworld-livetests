@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Reflection.Emit;
 using System.Text.Json;
 using NUnit.Framework;
 
@@ -6,8 +8,8 @@ namespace LiveTests.Runner.Tests;
 /// <summary>Each test asks for an option that the action knows in one way, and for "witin", which no code here names.</summary>
 public class KnownOptionsTests
 {
-    private static readonly List<string> Warnings = [];
-    private static readonly KnownOptions Options = new(typeof(KnownOptionsTests).Assembly, Warnings.Add);
+    private static readonly List<string> Failures = [];
+    private static readonly KnownOptions Options = new(typeof(KnownOptionsTests).Assembly, Failures.Add);
 
     private static string? Str(JsonElement request, string name) => request.TryGetProperty(name, out var value) ? value.GetString() : null;
 
@@ -88,7 +90,7 @@ public class KnownOptionsTests
     [TestCase(nameof(Make), "in an object")]
     public void AnOptionThatIsReadLaterIsKnown(string action, string option)
     {
-        var method = typeof(KnownOptionsTests).GetMethod(action, System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        var method = typeof(KnownOptionsTests).GetMethod(action, BindingFlags.Static | BindingFlags.NonPublic)!;
         var request = JsonDocument.Parse($$"""{"{{option}}": 1, "witin": 5}""").RootElement;
         Assert.That(Options.Unknown(method, request), Is.EqualTo(new[] { "witin" }));
     }
@@ -155,7 +157,66 @@ public class KnownOptionsTests
     public void AllCodeCanBeRead()
     {
         Unknown(Plain, """{"witin": 5}""");
-        Assert.That(Warnings, Is.Empty);
+        Assert.That(Failures, Is.Empty);
+    }
+
+    // An assembly of its own with an action that names "count" and calls "UseGone". That calls a method of the type "Gone" in
+    // the assembly "needed", or only reads a field of that type.
+    private static MethodInfo ActionThatNeeds(string needed, bool onlyField = false)
+    {
+        static MethodBuilder Method(TypeBuilder type, string name) =>
+            type.DefineMethod(name, MethodAttributes.Public | MethodAttributes.Static, typeof(void), []);
+        var other = new PersistedAssemblyBuilder(new AssemblyName(needed), typeof(object).Assembly)
+            .DefineDynamicModule(needed).DefineType("Gone", TypeAttributes.Public);
+        var called = Method(other, "Call");
+        called.GetILGenerator().Emit(OpCodes.Ret);
+        other.CreateType();
+
+        var assembly = new PersistedAssemblyBuilder(new AssemblyName("TestModOfItsOwn"), typeof(object).Assembly);
+        var cases = assembly.DefineDynamicModule("TestModOfItsOwn").DefineType("Cases", TypeAttributes.Public);
+        var use = Method(cases, "UseGone");
+        var body = use.GetILGenerator();
+        if (onlyField)
+        {
+            body.Emit(OpCodes.Ldsfld, cases.DefineField("Kept", other, FieldAttributes.Public | FieldAttributes.Static));
+            body.Emit(OpCodes.Pop);
+        }
+        else body.Emit(OpCodes.Call, called);
+        body.Emit(OpCodes.Ret);
+        var action = Method(cases, "Act").GetILGenerator();
+        action.Emit(OpCodes.Ldstr, "count");
+        action.Emit(OpCodes.Pop);
+        action.Emit(OpCodes.Call, use);
+        action.Emit(OpCodes.Ret);
+        cases.CreateType();
+        using var file = new MemoryStream();
+        assembly.Save(file);
+        return Assembly.Load(file.ToArray()).GetType("Cases")!.GetMethod("Act")!;
+    }
+
+    private static readonly JsonElement CountAndTypo = JsonDocument.Parse("""{"count": 1, "witin": 5}""").RootElement;
+
+    [Test]
+    public void CodeThatCannotBeReadIsReportedOnceAndNothingIsRefused()
+    {
+        // The assembly is loaded, but has no such type, as after an update of a mod.
+        var action = ActionThatNeeds(typeof(KnownOptionsTests).Assembly.GetName().Name!);
+        var failures = new List<string>();
+        var options = new KnownOptions(action.Module.Assembly, failures.Add);
+        Assert.That(options.Unknown(action, CountAndTypo), Is.Empty);
+        Assert.That(options.Unknown(action, CountAndTypo), Is.Empty);
+        Assert.That(failures, Has.Count.EqualTo(1));
+        Assert.That(failures[0], Does.StartWith("Unknown options are not noticed").And.Contain("Cases.UseGone"));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void CodeThatNeedsAModWhichIsNotLoadedIsLeftOut(bool onlyField)
+    {
+        var action = ActionThatNeeds("ModThatIsNotLoaded", onlyField);
+        var failures = new List<string>();
+        Assert.That(new KnownOptions(action.Module.Assembly, failures.Add).Unknown(action, CountAndTypo), Is.EqualTo(new[] { "witin" }));
+        Assert.That(failures, Is.Empty);
     }
 
     [Test]
