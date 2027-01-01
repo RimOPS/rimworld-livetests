@@ -35,7 +35,7 @@ Copy `wrapper/livetests-wrapper.targets` into a folder of your repo, and add nex
   ```xml
   <Project>
     <PropertyGroup>
-      <LiveTestsHarnessRepository>https://github.com/RimWorld-mods-patches/rimworld-livetests.git</LiveTestsHarnessRepository>
+      <LiveTestsHarnessRepository>https://github.com/RimOPS/rimworld-livetests.git</LiveTestsHarnessRepository>
       <LiveTestsHarnessVersion>0.1.0</LiveTestsHarnessVersion>
       <LiveTestsHarnessCommit><!-- full commit hash --></LiveTestsHarnessCommit>
       <LiveTestsModules>multiplayer</LiveTestsModules>         <!-- or empty -->
