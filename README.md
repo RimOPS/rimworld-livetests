@@ -767,7 +767,8 @@ Local copies replace pins at every stage:
 - the harness: `LiveTestsHarnessSource` (a property or an environment variable) builds against a harness checkout;
 - a mod, when building: `-p:LiveTestsMods=<folder>` replaces the manifest's entry for that mod, so the test mod
   compiles against it and the bundle embeds it, such as a Multiplayer you patched locally. Several folders are
-  separated by `;`, which the command line needs quoted: `'-p:LiveTestsMods="<folder>;<folder>"'`;
+  separated by `;`. In Bash, use `'-p:LiveTestsMods="<a>;<b>"'`. In Windows PowerShell 5.1 or cmd,
+  use `"-p:LiveTestsMods=<a>%3B<b>"` to escape the separator without inner quotes.
 - a mod, when running: `--mod <folder>`.
 
 To update, change `LiveTestsHarnessCommit` and `LiveTestsHarnessVersion`, and copy the wrapper again if it changed.
