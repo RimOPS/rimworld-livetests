@@ -60,7 +60,7 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        gh release download integration-latest -R RimWorld-mods-patches/Multiplayer -p 'Multiplayer-mod-*.zip' -D mp
+        gh release download integration-latest -R RimOPS/Multiplayer -p 'Multiplayer-mod-*.zip' -D mp
         unzip -q mp/*.zip -d mp
 
     - name: Build the test mod with the multiplayer module
