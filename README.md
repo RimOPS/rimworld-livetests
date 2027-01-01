@@ -148,6 +148,30 @@ Emit("road_picked", new { road = roadToPick }, pickRequest); // when the menu wa
 `AskWhileCommandWaitsAsync` tests this in the harness itself. It holds back one game with `hold commands` until the other
 player's command and its own both wait there, so the other's event always comes first.
 
+A request with an option that the action doesn't know fails before the action runs, so a typo or an option that was
+removed can't pass unnoticed:
+
+```
+"Live: run until exact" knows no option "witin"
+```
+
+An action knows an option when the option's name is a text in the action's code, or in code of the test mod that the
+action leads to: its helpers, closures and objects, a patch that reads what the action left behind, and the condition
+(`ExactConditions`) or state group that the request names. So an action, a condition or a group needs nothing for this:
+
+- An option that is read only in some situations is known in all of them.
+- Write an option's name as a text or a `const` in the code that reads it. One from a static list of names, or put
+  together while the game runs, counts as unknown. So do two more that are valid: a name given as UTF-8
+  (`TryGetProperty("name"u8, ...)`), and one read by an object that a static field keeps under an interface type. The
+  failure names the option.
+- Register conditions and groups in a static dictionary from their name to the method, as `ExactConditions` is. A wait
+  then knows only the options of its own condition.
+
+It does not notice a wrong name inside an object of the request, such as an entry of `areas`, as such names can be data.
+Nor does it notice an option whose name the same code uses for something else. If the code of the test mod can't be read,
+or RIMAPI gives its actions other IDs, nothing is checked, so the run fails and its report has the reason under the log
+errors. Code that needs a mod which the game didn't load is left out, such as the Multiplayer module's in a one-game suite.
+
 RIMAPI lists and runs the actions (`/api/v1/dev/debug-actions`). Before it runs one it makes the debug menu's own
 check: an action declares the game states it needs (`allowedGameStates`), and one that needs a map
 (`PlayingOnMap`) is refused while the world shows. A refused or failing action fails the case with RIMAPI's message,

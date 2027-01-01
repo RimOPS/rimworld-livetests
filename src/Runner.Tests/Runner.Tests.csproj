@@ -5,6 +5,8 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <!-- KnownOptions reads code with it. -->
+    <PackageReference Include="Lib.Harmony" Version="$(HarmonyVersion)" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="NUnit" Version="4.4.0" />
     <PackageReference Include="NUnit3TestAdapter" Version="5.2.0" />
@@ -20,6 +22,7 @@
     <Compile Include="../TestMod/DesignatorArguments.cs" Link="TestMod/DesignatorArguments.cs" />
     <Compile Include="../TestMod/EnumValues.cs" Link="TestMod/EnumValues.cs" />
     <Compile Include="../TestMod/FreeTile.cs" Link="TestMod/FreeTile.cs" />
+    <Compile Include="../TestMod/KnownOptions.cs" Link="TestMod/KnownOptions.cs" />
     <Compile Include="../TestMod/LabelledOptions.cs" Link="TestMod/LabelledOptions.cs" />
     <Compile Include="../TestMod/RememberedScan.cs" Link="TestMod/RememberedScan.cs" />
     <Compile Include="../TestMod/StackFrames.cs" Link="TestMod/StackFrames.cs" />

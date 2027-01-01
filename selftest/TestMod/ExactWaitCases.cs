@@ -48,6 +48,19 @@ public static partial class Actions
     [DebugAction(Category, "Live: order", allowedGameStates = AllowedGameStates.Playing)]
     public static void Order() => CountOrder();
 
+    /// <summary>
+    /// Asks the condition "until", one of <see cref="ExactConditions"/> with its own arguments, once: an action of a case pack
+    /// that reads conditions.
+    /// </summary>
+    [DebugAction(Category, "Live: ask condition", allowedGameStates = AllowedGameStates.Playing)]
+    public static void AskCondition()
+    {
+        var request = Request();
+        var until = Str(request, "until") ?? "";
+        Require(ExactConditions.ContainsKey(until), $"Unknown condition: {until}");
+        Emit("condition_asked", new { until, holds = ExactConditions[until](request)() });
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void CountOrder() => orders++;
 }
