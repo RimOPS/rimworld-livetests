@@ -108,6 +108,7 @@ internal sealed class SteamWorkshop(GameInstall game, string stateDir) : IWorksh
                     foreach (var id in pending.Keys) failed[id] = $"the download made no progress for {Stall.TotalMinutes:0} minutes";
                     break;
                 }
+                // Not with Looks: a download takes far longer, and Steam reports its progress in between.
                 await Task.Delay(500, ct);
             }
         }
@@ -118,14 +119,14 @@ internal sealed class SteamWorkshop(GameInstall game, string stateDir) : IWorksh
         return new WorkshopResult(folders, failed);
     }
 
-    /// <summary>The game's own Steam API library, outside its Mods and Data folders, nearest the game folder first.</summary>
+    /// <summary>The game's own Steam API library, outside any Mods and Data folder, nearest the game folder first.</summary>
     internal static string? FindLibrary(string root)
     {
         var name = OperatingSystem.IsWindows() ? "steam_api64.dll" : OperatingSystem.IsMacOS() ? "libsteam_api.dylib" : "libsteam_api.so";
         if (!Directory.Exists(root)) return null;
-        string[] skipped = [Path.Combine(root, "Mods") + Path.DirectorySeparatorChar, Path.Combine(root, "Data") + Path.DirectorySeparatorChar];
         return Directory.EnumerateFiles(root, name, new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 4 })
-            .Where(f => !skipped.Any(s => f.StartsWith(s, StringComparison.OrdinalIgnoreCase)))
+            .Where(f => !Path.GetRelativePath(root, f).Split(Path.DirectorySeparatorChar)
+                .Any(part => part.Equals("Mods", StringComparison.OrdinalIgnoreCase) || part.Equals("Data", StringComparison.OrdinalIgnoreCase)))
             .OrderBy(f => f.Count(c => c == Path.DirectorySeparatorChar))
             .FirstOrDefault();
     }

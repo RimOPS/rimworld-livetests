@@ -17,7 +17,8 @@ public static partial class Actions
     /// the MapGeneratorDef to make it with (by default Base_Player, as a new colony's) and "size" its width and length
     /// (by default the home map's). A tile is free when a base can stand on its biome, it is not impassable mountains and
     /// no world object is on it; vanilla's rule against settling next to a base does not apply. With no free tile the
-    /// action fails with each neighbour's reason. The map starts paused, and nobody looks at it.
+    /// action fails with each neighbour's reason. The map starts paused, and nobody looks at it. In a sterile game the map
+    /// is generated sterile whatever the generator: soil and nothing else, without the generator's structures.
     /// </summary>
     [DebugAction(Category, "Live: new map", allowedGameStates = AllowedGameStates.PlayingOnMap)]
     public static void NewMapRequest()
@@ -51,13 +52,16 @@ public static partial class Actions
         var width = size > 0 ? size : home.Size.x;
         // As Game.InitNewGame makes the first map. Not GetOrGenerateMap, which takes the generator from the settlement:
         // Multiplayer's prefix there pushes the map parent's faction, already the current one with a single player faction.
-        var map = MapGenerator.GenerateMap(new IntVec3(width, 1, width), settlement, DefDatabase<MapGeneratorDef>.GetNamed(generator));
+        var map = StartingGameSetup.GenerateNewMap(() =>
+            MapGenerator.GenerateMap(new IntVec3(width, 1, width), settlement, DefDatabase<MapGeneratorDef>.GetNamed(generator)));
         var removed = StartingGameSetup.ClearThreatsOnNewMap(map);
+        var cleared = StartingGameSetup.SterilizeNewMap(map);
         Named.maps[name] = map.uniqueID;
         Emit("map_created", new
         {
             name, id = map.uniqueID, tile = (int)map.Tile, size = new[] { map.Size.x, map.Size.z }, generator,
             terrain_hash = StartingGameSetup.TerrainHash(map), removed,
+            sterile = cleared == null ? null : new { cleared, census = StartingGameSetup.Census(map) },
         });
     }
 
@@ -65,7 +69,7 @@ public static partial class Actions
     {
         var neighbours = new List<PlanetTile>();
         Find.WorldGrid.GetTileNeighbors(home, neighbours);
-        var tile = FreeTile.Pick(neighbours.Select(t => (t.tileId, NotFree(t))), home.tileId, out var refusal);
+        var tile = FreeTile.Pick(neighbours.Select(t => (t.tileId, NotFree(t))), $"the home tile {home.tileId}", out var refusal);
         Require(tile >= 0, refusal);
         return neighbours.First(t => t.tileId == tile);
     }
@@ -89,7 +93,7 @@ public static partial class Actions
     private static Map MapByName(string name)
     {
         if (name == null) return Find.Maps.First();
-        Require(Named.maps.TryGetValue(name, out var id), $"No map named {name}");
+        Require(Named.maps.TryGetValue(name, out var id), $"No map named {name}; the named ones are: {LabelledOptions.Names(Named.maps.Keys)}");
         var map = Find.Maps.FirstOrDefault(m => m.uniqueID == id);
         Require(map != null, $"The map named {name} is gone");
         return map;

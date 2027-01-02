@@ -33,6 +33,13 @@ public class BuildProjectTests
     }
 
     [Test]
+    public void EscapedSeparatorSplitsFoldersAndTrailingSeparatorsAreRemoved()
+    {
+        var mods = $"/mods/compat{Path.DirectorySeparatorChar}%3B/mods/My Multiplayer/";
+        Assert.That(LocalMods(mods), Is.EqualTo(new[] { "/mods/compat", "/mods/My Multiplayer" }));
+    }
+
+    [Test]
     public void ModFoldersAreSplitWhetherCommaOrSemicolonSeparated()
     {
         // The wrapper joins the folders with commas; a direct build may use semicolons.
